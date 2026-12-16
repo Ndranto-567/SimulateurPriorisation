@@ -148,12 +148,23 @@ var Engine = (function () {
       return Math.max((se[r] - ste.moyenne) / ste.ecart_type, (sq[r] - stq.moyenne) / stq.ecart_type);
     });
     var ru = rangs(ecart);
+    var ecartMin = dists.map(function (d, r) {
+      if (se[r] === null || sq[r] === null) return null;
+      return Math.min((se[r] - ste.moyenne) / ste.ecart_type, (sq[r] - stq.moyenne) / stq.ecart_type);
+    });
+    var ri = rangs(ecartMin);
     var lignes = dists.map(function (d, r) {
       var ce = classe(se[r], ste), cq = classe(sq[r], stq), cu;
       if (ce === 'Priorité 1' || cq === 'Priorité 1') cu = 'Priorité 1';
       else if (ce === 'Priorité 2' || cq === 'Priorité 2') cu = 'Priorité 2';
       else if (ce === 'Données insuffisantes' && cq === 'Données insuffisantes') cu = 'Données insuffisantes';
       else cu = 'Priorité 3';
+      // noyau robuste (intersection) : P1 si P1 en effectif ET en équité ; P2 si au moins P2 dans les deux
+      var ok2 = function (c) { return c === 'Priorité 1' || c === 'Priorité 2'; }, ci;
+      if (ce === 'Priorité 1' && cq === 'Priorité 1') ci = 'Priorité 1';
+      else if (ok2(ce) && ok2(cq)) ci = 'Priorité 2';
+      else if (ce === 'Données insuffisantes' && cq === 'Données insuffisantes') ci = 'Données insuffisantes';
+      else ci = 'Priorité 3';
       var motif = (ce === 'Priorité 1' && cq === 'Priorité 1') ? 'Effectif et équité' : ce === 'Priorité 1' ? 'Effectif seul' : cq === 'Priorité 1' ? 'Équité seul' : '';
       var manq = inds.filter(function (i) { return brut[i.id][r] === null; }).map(function (i) { return i.id; });
       var b = {}, s = {};
@@ -161,7 +172,8 @@ var Engine = (function () {
       return {
         region: d.region, district: d.district, brut: b, score: s, manquants: manq,
         score_effectif: se[r], score_equite: sq[r], rang_effectif: re[r], rang_equite: rq[r],
-        classe_effectif: ce, classe_equite: cq, ecart_reduit_max: ecart[r], rang_union: ru[r], classe_union: cu, motif: motif
+        classe_effectif: ce, classe_equite: cq, ecart_reduit_max: ecart[r], rang_union: ru[r], classe_union: cu, motif: motif,
+        ecart_reduit_min: ecartMin[r], rang_intersection: ri[r], classe_intersection: ci
       };
     });
     return { lignes: lignes, stats: { effectif: ste, equite: stq, k: k } };

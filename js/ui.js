@@ -96,9 +96,8 @@ var App = (function () {
 
   // ------------------------------------------------------------------ squelette
   function majEntete() {
-    var t = A.etat && A.etat.config ? A.etat.config.titre : 'Atelier de priorisation PEV';
-    $('#titre').textContent = t;
-    document.title = t + (A.estAdmin ? ' – administration' : '');
+    // le texte du bandeau (#titre) reste celui écrit dans la page HTML
+    // le titre de l'onglet reste celui de la balise <title> de la page
     var nom = Api.nom();
     $('#qui').textContent = nom ? '👤 ' + nom : '';
     $('#mode').textContent = (A.estAdmin ? 'Administrateur' : 'Participant') + (Api.estDemo() ? ' · démo' : '');
@@ -131,7 +130,7 @@ var App = (function () {
     if (!Api.url() && !A.vues[id].sansConnexion) { m.innerHTML = ''; return afficherSansLien(); }
     if (!A.etat && !A.vues[id].sansConnexion) {
       m.innerHTML = '<div class="carte center muted"><span class="spin"></span> Chargement…</div>';
-      return chargerEtat().then(function () { aller(id); }, function (e) { m.innerHTML = '<div class="bandeau danger"><span class="ico">⚠️</span><div><b>Connexion impossible.</b><br>' + esc(e.message) + '</div></div>'; if (A.estAdmin) m.innerHTML += '<button class="btn" onclick="App.aller(\'connexion\')">Vérifier la connexion</button>'; });
+      return chargerEtat().then(function () { aller(id); }, function (e) { m.innerHTML = '<div class="bandeau danger"><span class="ico">⚠️</span><div><b>Connexion impossible.</b><br>' + esc(e.message) + '</div></div>' + (A.estAdmin ? '' : '<button class="btn" id="changer-lien">Saisir un autre lien de travail</button>'); if ($('#changer-lien')) $('#changer-lien').onclick = function () { Api.oublierUrl(); A.etat = null; demarrer(); }; if (A.estAdmin) m.innerHTML += '<button class="btn" onclick="App.aller(\'connexion\')">Vérifier la connexion</button>'; });
     }
     if (A.etat && A.etat.initialise === false && !A.vues[id].sansConnexion) {
       m.innerHTML = '<div class="bandeau alerte"><span class="ico">⏳</span><div>Le classeur n\'est pas encore initialisé par l\'administrateur.' + (A.estAdmin ? ' Allez dans « Connexion » pour l\'initialiser.' : '') + '</div></div>';
@@ -150,7 +149,7 @@ var App = (function () {
     $('#ok-lien').onclick = function () {
       var v = $('#lien').value.trim(), api = v;
       try { var u = new URL(v); if (u.searchParams.get('api')) api = u.searchParams.get('api'); } catch (e) { /* lien direct */ }
-      if (!/^https:\/\//.test(api)) return toast('Lien invalide.', 'erreur');
+      if (!Api.urlValide(api)) return toast('Ce lien ne contient pas l\'adresse du Google Sheet. Utilisez le lien complet (avec « ?api=… ») ou le code QR donné par l\'administrateur.', 'erreur');
       Api.definirUrl(api); A.etat = null; demarrer();
     };
     $('#demo').onclick = function () { Api.definirUrl('demo'); A.etat = null; demarrer(); };
@@ -493,7 +492,16 @@ var App = (function () {
     });
     return { feats: feats, W: W, H: H, source: g.source, traitements: g.traitements };
   }
-  function cleScenario() { return A.tb.scenario === 'effectif' ? ['score_effectif', 'classe_effectif', 'rang_effectif'] : A.tb.scenario === 'equite' ? ['score_equite', 'classe_equite', 'rang_equite'] : ['ecart_reduit_max', 'classe_union', 'rang_union']; }
+  var SCENARIOS = [
+    { id: 'effectif', nom: 'Orienté effectif', court: 'orienté effectif', cles: ['score_effectif', 'classe_effectif', 'rang_effectif'], score: 'Score effectif' },
+    { id: 'equite', nom: 'Orienté équité', court: 'orienté équité', cles: ['score_equite', 'classe_equite', 'rang_equite'], score: 'Score équité' },
+    { id: 'union', nom: 'Union (effectif ∪ équité)', court: 'union', cles: ['ecart_reduit_max', 'classe_union', 'rang_union'], score: 'Écart réduit max' },
+    { id: 'intersection', nom: 'Noyau robuste (effectif ∩ équité)', court: 'noyau robuste', cles: ['ecart_reduit_min', 'classe_intersection', 'rang_intersection'], score: 'Écart réduit min' }
+  ];
+  function scenario(id) { return SCENARIOS.filter(function (x) { return x.id === id; })[0] || SCENARIOS[2]; }
+  function cleScenario() { return scenario(A.tb.scenario).cles; }
+  function combinee(id) { return id === 'union' || id === 'intersection'; }
+  function combine() { return combinee(A.tb.scenario); }
 
   function vueTableau(m) {
     m.innerHTML = '<div class="carte center muted"><span class="spin"></span> Calcul du classement…</div>';
@@ -524,25 +532,34 @@ var App = (function () {
     else if (cfg.parametres_valides !== 'OUI') h += '<div class="bandeau alerte"><span class="ico">✏️</span><div>Méthodes et poids <b>provisoires</b> (non encore validés en plénière).</div></div>';
     // contrôle de cohérence avec la feuille Calculs du Google Sheet
     if (!sim && d.calculs_sheet && d.calculs_sheet.lignes) {
-      var ecart = 0, diff = 0, nbc = 0;
+      var norm = function (v) { return String(v === null || v === undefined ? '' : v).normalize('NFC').trim(); };
+      var ecart = 0, diff = 0, nbc = 0, nonNum = 0, ex = [];
       d.calculs_sheet.lignes.forEach(function (s) {
         var l = parNom[s.district]; if (!l) return; nbc++;
-        if (typeof s.score_effectif === 'number' && l.score_effectif !== null) ecart = Math.max(ecart, Math.abs(s.score_effectif - l.score_effectif));
-        if (typeof s.score_equite === 'number' && l.score_equite !== null) ecart = Math.max(ecart, Math.abs(s.score_equite - l.score_equite));
-        if (s.classe_union !== l.classe_union) diff++;
+        [['score_effectif', s.score_effectif], ['score_equite', s.score_equite]].forEach(function (x) {
+          if (l[x[0]] === null) return;
+          if (typeof x[1] !== 'number') { nonNum++; if (ex.length < 3) ex.push(s.district + ' – ' + x[0] + ' : Sheet « ' + norm(x[1]) + ' » / application ' + fmt(l[x[0]], 4)); return; }
+          ecart = Math.max(ecart, Math.abs(x[1] - l[x[0]]));
+        });
+        if (s.classe_intersection !== null && s.classe_intersection !== undefined && norm(s.classe_intersection) !== l.classe_intersection) { diff++; if (ex.length < 3) ex.push(s.district + ' – noyau robuste : Sheet « ' + norm(s.classe_intersection) + ' » / application « ' + l.classe_intersection + ' »'); }
+        if (norm(s.classe_union) !== l.classe_union) { diff++; if (ex.length < 3) ex.push(s.district + ' – classe union : Sheet « ' + norm(s.classe_union) + ' » / application « ' + l.classe_union + ' »'); }
       });
-      h += ecart < 1e-6 && !diff && nbc === res.lignes.length ? '<div class="bandeau ok small"><span class="ico">🧮</span><div>Contrôle : les scores et classes de la feuille « Calculs » du Google Sheet sont identiques à ceux affichés (' + nbc + ' districts).</div></div>'
-        : '<div class="bandeau alerte small"><span class="ico">🧮</span><div>Contrôle : la feuille « Calculs » du Google Sheet diffère de l\'affichage (écart max ' + fmt(ecart, 6) + ', ' + diff + ' classe(s) différente(s), ' + nbc + '/' + res.lignes.length + ' districts). ' + (A.estAdmin ? 'Régénérez les formules (onglet Poids) après toute modification directe du classeur.' : 'Prévenez l\'administrateur.') + '</div></div>';
+      var bon = ecart < 1e-6 && !diff && !nonNum && nbc === res.lignes.length;
+      h += bon ? '<div class="bandeau ok small"><span class="ico">🧮</span><div>Contrôle : les scores et classes de la feuille « Calculs » du Google Sheet sont identiques à ceux affichés (' + nbc + ' districts).</div></div>'
+        : '<div class="bandeau alerte small"><span class="ico">🧮</span><div>Contrôle : la feuille « Calculs » du Google Sheet diffère de l\'affichage (écart max ' + fmt(ecart, 6) + ', ' + nonNum + ' score(s) non numérique(s), ' + diff + ' classe(s) différente(s), ' + nbc + '/' + res.lignes.length + ' districts).' +
+          (ex.length ? '<br>Exemples : ' + ex.map(esc).join(' ; ') : '') +
+          (A.estAdmin ? '<br><button class="btn petit" id="regen" style="margin-top:6px">Régénérer la feuille « Calculs »</button>' : ' Prévenez l\'administrateur.') + '</div></div>';
     }
     h += '<div class="carte"><div class="actions" style="justify-content:space-between"><div class="segment" id="seg">' +
-      [['effectif', 'Orienté effectif'], ['equite', 'Orienté équité'], ['union', 'Union (effectif ∪ équité)']].map(function (s) { return '<button data-s="' + s[0] + '" class="' + (A.tb.scenario === s[0] ? 'actif' : '') + '">' + s[1] + '</button>'; }).join('') +
-      '</div><span class="small muted">Priorité 1 : score ≥ moyenne + ' + fmt(res.stats.k, 2) + ' × écart-type ; Priorité 2 : score ≥ moyenne. Union : Priorité 1 si P1 en effectif <b>ou</b> en équité.</span></div></div>';
+      SCENARIOS.map(function (s) { return '<button data-s="' + s.id + '" class="' + (A.tb.scenario === s.id ? 'actif' : '') + '">' + s.nom + '</button>'; }).join('') +
+      '</div><span class="small muted">Priorité 1 : score ≥ moyenne + ' + fmt(res.stats.k, 2) + ' × écart-type ; Priorité 2 : score ≥ moyenne. Union : P1 si P1 en effectif <b>ou</b> en équité. Noyau robuste : P1 si P1 en effectif <b>et</b> en équité.</span>' +
+      '<button class="btn primaire petit" id="meilleurs">🏆 Meilleur résultat par scénario</button></div><div id="zone-meilleurs"></div></div>';
     h += '<div class="kpis"><div class="kpi"><div class="v" style="color:var(--p1)">' + nb['Priorité 1'] + '</div><div class="l">districts Priorité 1</div></div>' +
       '<div class="kpi"><div class="v" style="color:#b7791f">' + nb['Priorité 2'] + '</div><div class="l">districts Priorité 2</div></div>' +
       '<div class="kpi"><div class="v" style="color:#8a7440">' + nb['Priorité 3'] + '</div><div class="l">districts Priorité 3</div></div>' +
       (part !== null ? '<div class="kpi"><div class="v">' + fmt(part, 1) + ' %</div><div class="l">des enfants zéro dose (' + esc(A.tb.refZD) + ') vivent dans les districts Priorité 1</div></div>' : '') +
       (nb['Données insuffisantes'] ? '<div class="kpi"><div class="v">' + nb['Données insuffisantes'] + '</div><div class="l">sans score</div></div>' : '') + '</div>';
-    h += '<div class="grille" style="grid-template-columns:minmax(0,1fr)"><div class="carte"><h3>Carte des districts – ' + (A.tb.scenario === 'effectif' ? 'orienté effectif' : A.tb.scenario === 'equite' ? 'orienté équité' : 'union') + '</h3>';
+    h += '<div class="grille" style="grid-template-columns:minmax(0,1fr)"><div class="carte"><h3>Carte des districts – ' + scenario(A.tb.scenario).court + '</h3>';
     if (A.geo) {
       var nonCarto = res.lignes.filter(function (l) { return !A.geo.feats.some(function (f) { return f.nom === l.district; }); }).map(function (l) { return l.district; });
       h += '<div class="carte-geo" id="cg"><svg viewBox="0 0 ' + A.geo.W + ' ' + A.geo.H.toFixed(0) + '" preserveAspectRatio="xMidYMid meet" id="svg">' +
@@ -560,8 +577,8 @@ var App = (function () {
       '<button class="btn petit" id="csv">⬇ Export CSV</button><button class="btn petit" onclick="window.print()">🖨 Imprimer</button></span></div>' +
       '<div class="table-wrap"><table class="t" id="tab"><thead><tr>' +
       '<th class="tri" data-t="rang">Rang</th><th class="tri" data-t="region">Région</th><th class="tri" data-t="district">District</th><th class="tri" data-t="classe">Classe</th>' +
-      '<th class="tri n" data-t="score">' + (A.tb.scenario === 'union' ? 'Écart réduit max' : 'Score') + '</th>' +
-      (A.tb.scenario === 'union' ? '<th>Motif P1</th><th class="n">Score eff.</th><th class="n">Score équ.</th>' : '') +
+      '<th class="tri n" data-t="score">' + (combine() ? scenario(A.tb.scenario).score : 'Score') + '</th>' +
+      (combine() ? '<th>Motif P1 (union)</th><th class="n">Score eff.</th><th class="n">Score équ.</th>' : '') +
       inds.map(function (i) { var w = A.tb.scenario === 'effectif' ? i.poids_effectif : A.tb.scenario === 'equite' ? i.poids_equite : null; return '<th class="tri n" data-t="i:' + esc(i.id) + '" title="' + esc(i.libelle + ' – ' + nomMethode(i)) + '">' + esc(i.id) + (w !== null ? '<div class="small muted">poids ' + fmt(w, 1) + '</div>' : '') + '</th>'; }).join('') +
       '<th class="n">Manquants</th></tr></thead><tbody></tbody></table></div><p class="small muted">Survolez un score pour voir la valeur brute. Cellule « – » = donnée manquante (score neutre ' + (cfg.manquants === 'renormaliser' ? 'non appliqué : poids renormalisés' : fmt(cfg.valeur_neutre)) + ').</p></div>';
     m.innerHTML = h;
@@ -581,8 +598,8 @@ var App = (function () {
       l.sort(function (a, b) { var va = val(a), vb = val(b); return (va < vb ? -1 : va > vb ? 1 : 0) * s; });
       $('#tab tbody').innerHTML = l.map(function (x) {
         return '<tr data-d="' + esc(x.district) + '"><td class="n">' + (x[k[2]] || '–') + '</td><td>' + esc(x.region) + '</td><td><b>' + esc(x.district) + '</b></td><td><span class="classe ' + classeCss(x[k[1]]) + '">' + esc(x[k[1]]) + '</span></td>' +
-          '<td class="n">' + fmt(x[k[0]], A.tb.scenario === 'union' ? 2 : 1) + '</td>' +
-          (A.tb.scenario === 'union' ? '<td>' + esc(x.motif) + '</td><td class="n">' + fmt(x.score_effectif) + '</td><td class="n">' + fmt(x.score_equite) + '</td>' : '') +
+          '<td class="n">' + fmt(x[k[0]], combine() ? 2 : 1) + '</td>' +
+          (combine() ? '<td>' + esc(x.motif) + '</td><td class="n">' + fmt(x.score_effectif) + '</td><td class="n">' + fmt(x.score_equite) + '</td>' : '') +
           inds.map(function (i) { var sc = x.score[i.id]; var bg = sc === null ? '' : 'background:rgba(192,57,43,' + (0.06 + 0.5 * sc / 100).toFixed(2) + ')'; return '<td class="n"><span class="cellscore" style="' + bg + '" title="Valeur brute : ' + esc(fmtBrut(x.brut[i.id])) + ' ' + esc(i.unite) + '">' + fmt(sc) + '</span></td>'; }).join('') +
           '<td class="n" title="' + esc(x.manquants.join(', ')) + '">' + (x.manquants.length || '') + '</td></tr>';
       }).join('');
@@ -593,6 +610,14 @@ var App = (function () {
     $$('#seg button').forEach(function (b) { b.onclick = function () { A.tb.scenario = b.dataset.s; rendreTableau(m, sim); }; });
     if ($('#refzd')) $('#refzd').onchange = function () { A.tb.refZD = this.value; rendreTableau(m, sim); };
     $('#csv').onclick = function () { exporterCSV(res, inds); };
+    $('#meilleurs').onclick = function () {
+      var z = $('#zone-meilleurs');
+      if (z.innerHTML) { z.innerHTML = ''; this.textContent = '🏆 Meilleur résultat par scénario'; return; }
+      this.textContent = 'Masquer la comparaison';
+      z.innerHTML = meilleursParScenario(res, d);
+      $$('[data-voir]', z).forEach(function (b) { b.onclick = function () { A.tb.scenario = b.dataset.voir; A.tb.tri = 'rang'; A.tb.sens = 1; rendreTableau(m, sim); }; });
+    };
+    if ($('#regen')) $('#regen').onclick = function () { appel('genererFormules', { cle: A.cleAdmin ? A.cleAdmin() : '' }, this).then(function () { toast('Feuille « Calculs » régénérée.', 'ok'); A.donnees = null; vueTableau(m); }).catch(function () { }); };
     if (A.geo) brancherCarte(parNom, k);
   }
 
@@ -657,13 +682,36 @@ var App = (function () {
     $('#tab tbody').onclick = function (ev) { var tr = ev.target.closest('tr'); if (tr) surligner(tr.dataset.d); };
   }
 
+  // Comparaison des scénarios : pour chacun, nb de Priorité 1, couverture des enfants zéro dose et districts Priorité 1 par rang
+  function meilleursParScenario(res, d) {
+    var ref = A.tb.refZD, tot = 0, zd = {};
+    if (ref) d.valeurs.forEach(function (v) { if (v[1] === ref && typeof v[2] === 'number') { tot += v[2]; zd[v[0]] = v[2]; } });
+    var stats = SCENARIOS.map(function (s) {
+      var p1 = res.lignes.filter(function (l) { return l[s.cles[1]] === 'Priorité 1'; }).sort(function (a, b) { return a[s.cles[2]] - b[s.cles[2]]; });
+      var cz = 0; p1.forEach(function (l) { cz += zd[l.district] || 0; });
+      return { s: s, p1: p1, part: tot ? 100 * cz / tot : null, parDistrict: p1.length && tot ? 100 * cz / tot / p1.length : null };
+    });
+    var maxPart = Math.max.apply(null, stats.map(function (x) { return x.part || 0; }));
+    var maxEff = Math.max.apply(null, stats.map(function (x) { return x.parDistrict || 0; }));
+    return '<p class="small muted" style="margin:10px 0 6px">Pour chaque scénario : nombre de districts Priorité 1, part des enfants zéro dose' + (ref ? ' (' + esc(ref) + ')' : '') + ' qu\'ils regroupent, part moyenne par district retenu (efficience), et districts Priorité 1 du mieux classé au moins bien classé. ' +
+      '🥇 = valeur la plus élevée. Le choix final reste à confronter au financement et à la capacité de mise en œuvre (guide Gavi).</p><div class="grille g4">' +
+      stats.map(function (x) {
+        return '<div class="carte" style="margin:0;border-top:4px solid var(--p1)"><h4>' + esc(x.s.nom) + '</h4>' +
+          '<div class="small"><b>' + x.p1.length + '</b> districts Priorité 1</div>' +
+          (x.part !== null ? '<div class="small"><b>' + fmt(x.part, 1) + ' %</b> des enfants zéro dose' + (x.part === maxPart && maxPart > 0 ? ' 🥇' : '') + '</div><div class="small"><b>' + fmt(x.parDistrict, 2) + ' %</b> par district retenu' + (x.parDistrict === maxEff && maxEff > 0 ? ' 🥇' : '') + '</div>' : '') +
+          '<ol class="small" style="margin:8px 0 8px 18px;padding:0;max-height:260px;overflow:auto">' + x.p1.map(function (l) { return '<li>' + esc(l.district) + ' <span class="muted">(' + fmt(l[x.s.cles[0]], combinee(x.s.id) ? 2 : 1) + ')</span></li>'; }).join('') + '</ol>' +
+          (x.p1.length ? '' : '<p class="small muted">Aucun district Priorité 1.</p>') +
+          '<button class="btn petit" data-voir="' + x.s.id + '">Afficher ce scénario</button></div>';
+      }).join('') + '</div>';
+  }
+
   function exporterCSV(res, inds) {
     var sep = ';', q = function (v) { v = v === null || v === undefined ? '' : String(v); return /[;"\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
     var nb = function (v) { return v === null || v === undefined ? '' : String(Math.round(v * 1e6) / 1e6).replace('.', ','); };
-    var tete = ['Région', 'District', 'Score effectif', 'Rang effectif', 'Classe effectif', 'Score équité', 'Rang équité', 'Classe équité', 'Écart réduit max', 'Rang union', 'Classe union', 'Motif']
+    var tete = ['Région', 'District', 'Score effectif', 'Rang effectif', 'Classe effectif', 'Score équité', 'Rang équité', 'Classe équité', 'Écart réduit max', 'Rang union', 'Classe union', 'Motif', 'Écart réduit min', 'Rang noyau robuste', 'Classe noyau robuste']
       .concat(inds.map(function (i) { return 'Valeur ' + i.id; })).concat(inds.map(function (i) { return 'Score ' + i.id; })).concat(['Indicateurs manquants']);
     var lignes = res.lignes.map(function (l) {
-      return [q(l.region), q(l.district), nb(l.score_effectif), l.rang_effectif || '', q(l.classe_effectif), nb(l.score_equite), l.rang_equite || '', q(l.classe_equite), nb(l.ecart_reduit_max), l.rang_union || '', q(l.classe_union), q(l.motif)]
+      return [q(l.region), q(l.district), nb(l.score_effectif), l.rang_effectif || '', q(l.classe_effectif), nb(l.score_equite), l.rang_equite || '', q(l.classe_equite), nb(l.ecart_reduit_max), l.rang_union || '', q(l.classe_union), q(l.motif), nb(l.ecart_reduit_min), l.rang_intersection || '', q(l.classe_intersection)]
         .concat(inds.map(function (i) { return nb(l.brut[i.id]); })).concat(inds.map(function (i) { return nb(l.score[i.id]); })).concat([q(l.manquants.join(' '))]).join(sep);
     });
     var blob = new Blob(['﻿' + tete.map(q).join(sep) + '\n' + lignes.join('\n')], { type: 'text/csv;charset=utf-8' });
@@ -701,6 +749,7 @@ var App = (function () {
     var inds = ids.filter(function (id) { return base[id]; }).map(function (id) {
       var i = Object.assign({}, base[id]);
       if (s.methode !== 'indicateur') { var p = s.methode.split(':'); i.methode = p[0]; i.parametre = p[1] || ''; }
+      else if (s.methodesFixes && s.methodesFixes[id]) { i.methode = s.methodesFixes[id][0]; i.parametre = s.methodesFixes[id][1] || ''; i.sens = s.methodesFixes[id][2] === '-' ? '-' : '+'; }
       else if (!i.methode) i.methode = 'percentile';
       return i;
     });
@@ -710,6 +759,13 @@ var App = (function () {
       if (!elig.length) elig = inds;
       inds.forEach(function (i) { i[sys[0]] = 0; });
       if (s.poids === 'egal') { elig.forEach(function (i) { i[sys[0]] = 100 / elig.length; }); return; }
+      if (s.poids === 'fixes') {
+        var col = sys[0] === 'poids_effectif' ? 0 : 1, tf = 0;
+        inds.forEach(function (i) { tf += Math.max(0, ((s.poidsFixes || {})[i.id] || [0, 0])[col]); });
+        if (!tf) { elig.forEach(function (i) { i[sys[0]] = 100 / elig.length; }); return; }
+        inds.forEach(function (i) { i[sys[0]] = 100 * Math.max(0, ((s.poidsFixes || {})[i.id] || [0, 0])[col]) / tf; });
+        return;
+      }
       var parC = {}, tot = 0;
       elig.forEach(function (i) { (parC[i.composante] = parC[i.composante] || []).push(i); });
       for (var c in parC) tot += Number(s.axes[c]) || 0;
@@ -749,14 +805,16 @@ var App = (function () {
     });
     h += '</div></div>';
     h += '<div class="carte"><h3>Paramètres de calcul</h3><div class="grille g3">' +
-      '<label class="champ"><span>Pondération</span><select id="sim-poids"><option value="composante"' + (s.poids === 'composante' ? ' selected' : '') + '>Par composante (poids ci-dessous répartis entre ses indicateurs)</option><option value="egal"' + (s.poids === 'egal' ? ' selected' : '') + '>Égale entre indicateurs</option></select></label>' +
+      '<label class="champ"><span>Pondération</span><select id="sim-poids"><option value="composante"' + (s.poids === 'composante' ? ' selected' : '') + '>Par composante (poids ci-dessous répartis entre ses indicateurs)</option><option value="egal"' + (s.poids === 'egal' ? ' selected' : '') + '>Égale entre indicateurs</option><option value="fixes"' + (s.poids === 'fixes' ? ' selected' : '') + '>Poids par indicateur (paramétrage chargé ou onglet Poids), ramenés à 100</option></select></label>' +
       '<label class="champ"><span>Mode de classement</span><select id="sim-meth">' + METH_GLOBALES.map(function (x) { return '<option value="' + x[0] + '"' + (s.methode === x[0] ? ' selected' : '') + '>' + x[1] + '</option>'; }).join('') + '</select></label>' +
       '<label class="champ"><span>k (Priorité 1 si score ≥ moyenne + k × écart-type)</span><input type="number" step="0.1" id="sim-k" value="' + s.k + '"></label></div>' +
       (s.poids === 'composante' ? '<div class="grille g4">' + e.composantes.map(function (c) { return '<label class="champ"><span>Poids ' + esc(c.nom) + '</span><input type="number" min="0" data-sax="' + esc(c.id) + '" value="' + s.axes[c.id] + '"></label>'; }).join('') + '</div>' : '') +
       '<p class="small muted">Système orienté effectif : indicateurs « Effectif » et « Les deux » ; orienté équité : « Équité » et « Les deux » (si un système n\'a aucun indicateur, tous sont utilisés). Chaque système totalise 100.</p>' +
       (A.estAdmin ? '<div class="actions"><button class="btn primaire" id="sim-appliquer">Appliquer cette simulation au Google Sheet…</button></div>' : '') + '</div>';
+    h += blocParametrages();
     h += '<div id="sim-res"></div>';
     m.innerHTML = h;
+    brancherParametrages(m);
     var refaire = function () { rendreSimulation(m); };
     $$('#sim-mode button').forEach(function (b) { b.onclick = function () { s.mode = b.dataset.m; refaire(); }; });
     if ($('#sim-n')) $('#sim-n').onchange = function () { s.n = Math.max(1, Math.round(Number(this.value) || 1)); refaire(); };
@@ -774,6 +832,127 @@ var App = (function () {
     if ($('#sim-appliquer')) $('#sim-appliquer').onclick = function () { if (A.appliquerSimulation) A.appliquerSimulation(inds, s); };
   }
 
+  // ------------------------------------------------------------------ paramétrages enregistrés
+  function resultatsSim() {
+    var inds = indicateursSim(); if (!inds.length) return [];
+    var c = calculTB({ inds: inds, k: A.sim.k }), r4 = function (v) { return (v === null || v === undefined || !isFinite(v)) ? null : Math.round(v * 1e4) / 1e4; };
+    return c.res.lignes.map(function (l) {
+      return { region: l.region, district: l.district, score_effectif: r4(l.score_effectif), rang_effectif: l.rang_effectif, classe_effectif: l.classe_effectif,
+        score_equite: r4(l.score_equite), rang_equite: l.rang_equite, classe_equite: l.classe_equite, ecart_reduit_max: r4(l.ecart_reduit_max), rang_union: l.rang_union,
+        classe_union: l.classe_union, motif_union: l.motif, ecart_reduit_min: r4(l.ecart_reduit_min), rang_intersection: l.rang_intersection,
+        classe_intersection: l.classe_intersection, donnees_manquantes: (l.manquants || []).join(', '),
+        scores_indicateurs: inds.map(function (i) { var v = r4(l.score[i.id]); return i.id + '=' + (v === null ? '–' : v); }).join('; ') };
+    });
+  }
+  function contenuSim() {
+    var s = A.sim, inds = indicateursSim();
+    var pf = {}, mf = {};
+    inds.forEach(function (i) { pf[i.id] = [Math.round(i.poids_effectif * 1e6) / 1e6, Math.round(i.poids_equite * 1e6) / 1e6]; mf[i.id] = [i.methode, i.parametre || '', i.sens]; });
+    return { version: 1, mode: s.mode, n: s.n, choix: Object.keys(s.mode === 'top' ? {} : s.choix), poids: s.poids, axes: s.axes, methode: s.methode, k: s.k,
+      indicateurs: inds.map(function (i) { return i.id; }), poids_indicateurs: pf, methodes_indicateurs: mf };
+  }
+  function chargerContenuSim(c) {
+    var s = A.sim;
+    s.mode = c.mode === 'top' ? 'top' : 'libre';
+    s.n = Number(c.n) || 1;
+    s.choix = {}; (c.choix && c.choix.length ? c.choix : (c.indicateurs || [])).forEach(function (id) { s.choix[id] = true; });
+    s.poids = ['composante', 'egal', 'fixes'].indexOf(c.poids) >= 0 ? c.poids : 'fixes';
+    if (c.axes) s.axes = Object.assign({}, s.axes, c.axes);
+    s.methode = c.methode || 'indicateur';
+    s.k = Number(c.k) || 1;
+    s.poidsFixes = c.poids_indicateurs || null;
+    s.methodesFixes = s.methode === 'indicateur' ? (c.methodes_indicateurs || null) : null;
+    // un paramétrage enregistré reproduit exactement ses poids et ses méthodes
+    if (c.poids_indicateurs && s.mode === 'libre') s.poids = 'fixes';
+    var manque = (c.indicateurs || []).filter(function (id) { return !ind(id); });
+    return manque;
+  }
+  function blocParametrages() {
+    var l = (A.donnees.parametrages || []).slice().sort(function (a, b) { return a.horodatage < b.horodatage ? 1 : -1; });
+    var moi = Api.idAppareil();
+    return '<div class="carte"><h3>Paramétrages enregistrés</h3><p class="small muted">Enregistrez le paramétrage affiché (sélection d\'indicateurs, pondération, modes de classement, k) sous un nom pour le retrouver et le comparer plus tard. ' +
+      'Les paramétrages sont enregistrés dans le Google Sheet (feuille « Parametrages ») et visibles par tous les participants ; les scores, rangs et classes de chaque district pour les 4 scénarios sont écrits dans la feuille « Resultats_tests ». « Charger » réaffiche la carte et le tableau du paramétrage. Les poids et modes de classement sont figés au moment de l\'enregistrement.</p>' +
+      '<div class="actions" style="margin-bottom:10px"><input type="text" id="par-nom" placeholder="Nom du paramétrage (ex. Scénario A – 3 premiers)" style="width:300px" value="' + esc(A.sim.parNom || '') + '"><input type="text" id="par-desc" placeholder="Commentaire (facultatif)" style="width:260px" value="' + esc(A.sim.parDesc || '') + '">' +
+      '<button class="btn primaire" id="par-enr">💾 Enregistrer</button><button class="btn" id="par-officiel">Reprendre le paramétrage officiel</button>' +
+      '<button class="btn" id="par-export">⬇ Exporter (fichier)</button><label class="btn" style="cursor:pointer">⬆ Importer (fichier)<input type="file" id="par-import" accept=".json,application/json" hidden></label></div>' +
+      (l.length ? '<div class="table-wrap" style="max-height:300px"><table class="t"><thead><tr><th>Nom</th><th>Auteur</th><th>Date</th><th class="n">Indicateurs</th><th>Pondération</th><th>k</th><th class="wrap">Commentaire</th><th></th></tr></thead><tbody>' +
+        l.map(function (p) {
+          var c = p.contenu, peut = A.estAdmin || p.id_appareil === moi;
+          return '<tr><td><b>' + esc(p.nom) + '</b></td><td>' + esc(p.auteur) + '</td><td>' + esc(p.horodatage) + '</td><td class="n" title="' + esc((c.indicateurs || []).join(', ')) + '">' + (c.indicateurs || []).length + '</td>' +
+            '<td>' + esc({ composante: 'par composante', egal: 'égale', fixes: 'par indicateur' }[c.poids] || '') + '</td><td>' + esc(c.k) + '</td><td class="wrap small">' + esc(p.description) + '</td>' +
+            '<td><span class="actions"><button class="btn petit" data-par-charger="' + esc(p.id) + '">Charger</button>' + (peut ? '<button class="btn petit danger" data-par-suppr="' + esc(p.id) + '">✕</button>' : '') + '</span></td></tr>';
+        }).join('') + '</tbody></table></div>' : '<p class="small muted">Aucun paramétrage enregistré pour l\'instant.</p>') + '</div>';
+  }
+  function brancherParametrages(m) {
+    var refaire = function () { rendreSimulation(m); };
+    var parId = {}; (A.donnees.parametrages || []).forEach(function (p) { parId[p.id] = p; });
+    var recharger = function () { return chargerDonnees(true).then(refaire); };
+    $('#par-nom').oninput = function () { A.sim.parNom = this.value; };
+    $('#par-desc').oninput = function () { A.sim.parDesc = this.value; };
+    $('#par-enr').onclick = function () {
+      var nom = $('#par-nom').value.trim();
+      if (!nom) return toast('Donnez un nom au paramétrage.', 'erreur');
+      if (!indicateursSim().length) return toast('Sélectionnez au moins un indicateur.', 'erreur');
+      var b = this;
+      var go = function () {
+        var existe = (A.donnees.parametrages || []).some(function (p) { return p.nom.toLowerCase() === nom.toLowerCase(); });
+        var envoyer = function () {
+          appel('enregistrerParametrage', { nom_parametrage: nom, description: $('#par-desc') ? $('#par-desc').value.trim() : '', nom: Api.nom(), id_appareil: Api.idAppareil(), cle: A.cleAdmin ? A.cleAdmin() : '', contenu: contenuSim(), resultats: resultatsSim() }, b)
+            .then(function (r) { toast((r.remplace ? 'Paramétrage « ' + nom + ' » mis à jour' : 'Paramétrage « ' + nom + ' » enregistré') + (r.lignes_resultats ? ' (' + r.lignes_resultats + ' districts dans la feuille « Resultats_tests »).' : '.'), 'ok'); recharger(); }).catch(function () { });
+        };
+        if (existe) confirmer('Remplacer le paramétrage ?', '<p>Un paramétrage nommé « ' + esc(nom) + ' » existe déjà. Le remplacer ?</p>', 'Remplacer').then(envoyer); else envoyer();
+      };
+      if (!Api.nom()) demanderNom(true).then(go); else go();
+    };
+    $('#par-officiel').onclick = function () {
+      var s = A.sim, pf = {}, mf = {};
+      A.donnees.indicateurs.forEach(function (i) { if (i.retenu) { pf[i.id] = [i.poids_effectif, i.poids_equite]; mf[i.id] = [i.methode, i.parametre, i.sens]; } });
+      if (!Object.keys(pf).length) return toast('Aucun indicateur retenu dans le paramétrage officiel.', 'erreur');
+      s.mode = 'libre'; s.choix = {}; Object.keys(pf).forEach(function (id) { s.choix[id] = true; });
+      s.poids = 'fixes'; s.poidsFixes = pf; s.methode = 'indicateur'; s.methodesFixes = mf; s.k = Number(A.donnees.config.k_ecart_type) || 1;
+      toast('Paramétrage officiel chargé dans le simulateur.', 'ok'); refaire();
+    };
+    $$('[data-par-charger]').forEach(function (b) {
+      b.onclick = function () {
+        var p = parId[b.dataset.parCharger]; if (!p) return;
+        var manque = chargerContenuSim(p.contenu);
+        A.sim.parNom = p.nom; A.sim.parDesc = p.description || '';
+        toast('Paramétrage « ' + p.nom + ' » chargé.' + (manque.length ? ' Indicateurs absents ignorés : ' + manque.join(', ') : ''), manque.length ? 'erreur' : 'ok');
+        refaire();
+      };
+    });
+    $$('[data-par-suppr]').forEach(function (b) {
+      b.onclick = function () {
+        var p = parId[b.dataset.parSuppr]; if (!p) return;
+        confirmer('Supprimer le paramétrage', '<p>Supprimer « ' + esc(p.nom) + ' » du Google Sheet ?</p>', 'Supprimer', true).then(function () {
+          appel('supprimerParametrage', { id: p.id, id_appareil: Api.idAppareil(), cle: A.cleAdmin ? A.cleAdmin() : '' }, b).then(function () { toast('Paramétrage supprimé.', 'ok'); recharger(); }).catch(function () { });
+        });
+      };
+    });
+    $('#par-export').onclick = function () {
+      var nom = $('#par-nom').value.trim() || 'parametrage';
+      var obj = { type: 'parametrage-priorisation-pev', nom: nom, description: $('#par-desc').value.trim(), exporte_le: new Date().toISOString(), contenu: contenuSim() };
+      var a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(obj, null, 2)], { type: 'application/json' }));
+      a.download = nom.replace(/[^\w\-]+/g, '_') + '.json'; document.body.appendChild(a); a.click(); a.remove();
+    };
+    $('#par-import').onchange = function () {
+      var f = this.files && this.files[0]; if (!f) return;
+      var r = new FileReader();
+      r.onload = function () {
+        try {
+          var o = JSON.parse(r.result);
+          if (!o || o.type !== 'parametrage-priorisation-pev' || !o.contenu) throw new Error();
+          var manque = chargerContenuSim(o.contenu);
+          A.sim.parNom = o.nom || ''; A.sim.parDesc = o.description || '';
+          toast('Fichier « ' + (o.nom || f.name) + ' » chargé.' + (manque.length ? ' Indicateurs absents ignorés : ' + manque.join(', ') : ''), manque.length ? 'erreur' : 'ok');
+          refaire();
+          setTimeout(function () { if ($('#par-nom')) $('#par-nom').value = o.nom || ''; if ($('#par-desc')) $('#par-desc').value = o.description || ''; }, 0);
+        } catch (e) { toast('Fichier non reconnu (paramétrage exporté par cette application attendu).', 'erreur'); }
+      };
+      r.readAsText(f);
+    };
+  }
+
   // ------------------------------------------------------------------ enregistrement des vues et démarrage
   enregistrerVue('vote', { titre: 'Fiche de vote', num: 1, rendu: vueVote, suivi: function () { if (!document.querySelector('.voile')) vueVote($('#contenu')); } });
   enregistrerVue('resultats', { titre: 'Résultats', num: 2, rendu: vueResultats, suivi: function () { vueResultats($('#contenu')); } });
@@ -785,6 +964,10 @@ var App = (function () {
   function lireLien() {
     var p = new URLSearchParams(location.search);
     var api = p.get('api');
+    if (api && !Api.urlValide(api)) {
+      setTimeout(function () { toast('Le lien de travail est incorrect : il doit contenir l\'URL de la Web App Apps Script (https://script.google.com/macros/s/…/exec).', 'erreur'); }, 300);
+      p.delete('api'); history.replaceState(null, '', location.pathname + location.hash); api = null;
+    }
     if (api) {
       if (api !== Api.url()) { A.fiche = null; localStorage.removeItem('pev_fiche'); }
       Api.definirUrl(api);

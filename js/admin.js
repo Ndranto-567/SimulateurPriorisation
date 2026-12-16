@@ -8,6 +8,7 @@
   var esc = A.esc, $ = A.$, $$ = A.$$, fmt = A.fmt, toast = A.toast;
   var CLE = 'pev_admin_cle';
   function cle() { return Api.estDemo() ? 'demo' : (sessionStorage.getItem(CLE) || localStorage.getItem(CLE) || ''); }
+  A.cleAdmin = cle;
   function adm(action, params, btn) { return A.appel(action, Object.assign({ cle: cle() }, params || {}), btn); }
   function recharger(vue) { return A.chargerEtat().then(function () { A.donnees = null; A.aller(vue || A.vue); }); }
 
@@ -366,6 +367,7 @@
       r.map(function (i) { return '<tr><td>' + esc(A.comp(i.composante).nom) + '</td><td class="wrap"><b>' + esc(i.id) + '</b> ' + esc(i.libelle) + '</td><td>' + esc(i.type) + '</td>' +
         '<td class="n"><input type="number" min="0" step="0.5" data-pe="' + esc(i.id) + '" value="' + P[i.id].e + '"></td><td class="n"><input type="number" min="0" step="0.5" data-pq="' + esc(i.id) + '" value="' + P[i.id].q + '"></td></tr>'; }).join('') +
       '<tr><th colspan="3">Total (doit être égal à 100)</th><th class="n total" id="te"></th><th class="n total" id="tq"></th></tr></tbody></table></div>' +
+      '<div class="actions" style="margin-top:10px"><button class="btn" id="base100">⟲ Ramener à base 100</button><span class="small muted">Rééchelonne proportionnellement les poids saisis de chaque système pour que leur total fasse exactement 100 (ex. 30 / 20 / 10 → 50 / 33,33 / 16,67).</span></div>' +
       '<label class="switch" style="margin-top:12px"><input type="checkbox" id="valide"' + (e.config.parametres_valides === 'OUI' ? ' checked' : '') + '> Méthodes et poids validés en plénière</label></div>';
     m.innerHTML = h;
     var b = $('#barre'); b.classList.remove('hidden');
@@ -401,6 +403,18 @@
       maj();
     };
     $('#egal').onclick = function () { ['data-pe', 'data-pq'].forEach(function (a) { $$('[' + a + ']').forEach(function (x) { x.value = arrondi(100 / r.length); }); ajuster(a); }); maj(); };
+    $('#base100').onclick = function () {
+      var vides = [];
+      [['data-pe', 'orienté effectif'], ['data-pq', 'orienté équité']].forEach(function (a) {
+        var xs = $$('[' + a[0] + ']'), t = 0;
+        xs.forEach(function (x) { t += Math.max(0, Number(x.value) || 0); });
+        if (!t) { vides.push(a[1]); return; }
+        xs.forEach(function (x) { x.value = arrondi(100 * Math.max(0, Number(x.value) || 0) / t); });
+        ajuster(a[0]);
+      });
+      maj();
+      toast(vides.length ? 'Aucun poids saisi pour le système ' + vides.join(' et ') + ' : rien à rééchelonner.' : 'Poids ramenés à base 100.', vides.length ? 'erreur' : 'ok');
+    };
     $('#zero').onclick = function () { $$('[data-pe],[data-pq]').forEach(function (x) { x.value = 0; }); maj(); };
     $('#enr-p').onclick = function () {
       var poids = r.map(function (i) { return { indicateur: i.id, poids_effectif: Number($('[data-pe="' + i.id + '"]').value) || 0, poids_equite: Number($('[data-pq="' + i.id + '"]').value) || 0 }; });

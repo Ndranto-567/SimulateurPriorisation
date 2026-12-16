@@ -25,7 +25,11 @@ var Logic = (function () {
     Votes: ['horodatage', 'id_bulletin', 'tour', 'id_appareil', 'nom', 'composante', 'indicateur', 'nature'],
     Resultats_figes: ['tour', 'composante', 'indicateur', 'voix', 'rang', 'gagnant', 'horodatage'],
     Propositions_methodes: ['horodatage', 'id_appareil', 'nom', 'indicateur', 'methode', 'parametre', 'commentaire'],
-    Journal: ['horodatage', 'action', 'detail']
+    Journal: ['horodatage', 'action', 'detail'],
+    Parametrages: ['id', 'horodatage', 'nom', 'auteur', 'id_appareil', 'description', 'contenu'],
+    Resultats_tests: ['id_parametrage', 'nom_parametrage', 'horodatage', 'region', 'district', 'score_effectif', 'rang_effectif', 'classe_effectif',
+      'score_equite', 'rang_equite', 'classe_equite', 'ecart_reduit_max', 'rang_union', 'classe_union', 'motif_union',
+      'ecart_reduit_min', 'rang_intersection', 'classe_intersection', 'donnees_manquantes', 'scores_indicateurs']
   };
 
   var CONFIG_DEFAUT = {
@@ -312,7 +316,7 @@ var Logic = (function () {
     var out = {
       config: cfg, indicateurs: inds, composantes: composantes(store),
       districts: store.read('Districts').map(function (d) { return { region: str(d.region), district: str(d.district), code_carte: str(d.code_carte) }; }),
-      valeurs: vals, propositions: propositions(store)
+      valeurs: vals, propositions: propositions(store), parametrages: listeParametrages(store)
     };
     if (store.lireCalculs) { try { out.calculs_sheet = store.lireCalculs(); } catch (e) { out.calculs_sheet = null; } }
     return out;
@@ -435,7 +439,8 @@ var Logic = (function () {
       });
       store.write('Donnees', garde);
       journal(store, 'donnees', vals.length + ' valeurs importées pour ' + Object.keys(cible).join(', '));
-      return { ok: true, nb: vals.length };
+      var calc = indicateurs(store).some(function (i) { return i.retenu; }) ? regenerer(store) : null;
+      return { ok: true, nb: vals.length, calculs: calc };
     });
   }
 
@@ -586,13 +591,74 @@ var Logic = (function () {
     return { votes: store.read('Votes'), propositions: store.read('Propositions_methodes'), journal: store.read('Journal').slice(-200) };
   }
 
+  // ---------- paramétrages enregistrés (simulateur) ----------
+  function listeParametrages(store) {
+    return store.read('Parametrages').map(function (r) {
+      var c = null;
+      try { c = JSON.parse(str(r.contenu)); } catch (e) { c = null; }
+      return { id: str(r.id), horodatage: str(r.horodatage), nom: str(r.nom), auteur: str(r.auteur), id_appareil: str(r.id_appareil), description: str(r.description), contenu: c };
+    }).filter(function (p) { return p.id && p.contenu; });
+  }
+  var CHAMPS_RES = ['score_effectif', 'rang_effectif', 'classe_effectif', 'score_equite', 'rang_equite', 'classe_equite', 'ecart_reduit_max', 'rang_union',
+    'classe_union', 'motif_union', 'ecart_reduit_min', 'rang_intersection', 'classe_intersection', 'donnees_manquantes', 'scores_indicateurs'];
+  function lignesResultats(resultats, id, nom, quand) {
+    if (!resultats) return [];
+    if (!Array.isArray(resultats)) throw err('Résultats du test illisibles.');
+    if (resultats.length > 2000) throw err('Trop de lignes de résultats.');
+    return resultats.map(function (r) {
+      var l = { id_parametrage: id, nom_parametrage: nom, horodatage: quand, region: str(r.region), district: str(r.district) };
+      CHAMPS_RES.forEach(function (c) { var v = r[c]; l[c] = (v === null || v === undefined) ? '' : (typeof v === 'number' ? v : str(v)); });
+      return l;
+    });
+  }
+  function enregistrerParametrage(store, req) {
+    var nom = str(req.nom_parametrage), auteur = str(req.nom), app = str(req.id_appareil);
+    if (!nom) throw err('Donnez un nom au paramétrage.');
+    if (!auteur) throw err('Le nom du participant est obligatoire.');
+    if (!req.contenu || typeof req.contenu !== 'object') throw err('Paramétrage vide.');
+    var contenu = JSON.stringify(req.contenu);
+    if (contenu.length > 45000) throw err('Paramétrage trop volumineux.');
+    var estAdmin = false;
+    try { verifierAdmin(store, req); estAdmin = true; } catch (e) { estAdmin = false; }
+    return store.withLock(function () {
+      var rows = store.read('Parametrages');
+      var meme = rows.filter(function (r) { return str(r.nom).toLowerCase() === nom.toLowerCase(); })[0];
+      if (meme && !estAdmin && str(meme.id_appareil) !== app) throw err('Le nom « ' + nom + ' » est déjà utilisé par un autre participant. Choisissez un autre nom.');
+      var ligne = { id: meme ? str(meme.id) : 'P' + Date.now().toString(36) + Math.floor(Math.random() * 1e4).toString(36), horodatage: store.now(), nom: nom, auteur: auteur,
+        id_appareil: app, description: str(req.description), contenu: contenu };
+      if (meme) store.write('Parametrages', rows.map(function (r) { return str(r.id) === ligne.id ? ligne : r; }));
+      else store.append('Parametrages', [ligne]);
+      var res = lignesResultats(req.resultats, ligne.id, nom, ligne.horodatage);
+      var autres = store.read('Resultats_tests').filter(function (r) { return str(r.id_parametrage) !== ligne.id; });
+      if (meme) store.write('Resultats_tests', autres.concat(res));
+      else if (res.length) store.append('Resultats_tests', res);
+      journal(store, 'parametrage', (meme ? 'mis à jour : ' : 'enregistré : ') + nom + ' (' + auteur + ')');
+      return { ok: true, id: ligne.id, remplace: !!meme, lignes_resultats: res.length };
+    });
+  }
+  function supprimerParametrage(store, req) {
+    var id = str(req.id), app = str(req.id_appareil), estAdmin = false;
+    try { verifierAdmin(store, req); estAdmin = true; } catch (e) { estAdmin = false; }
+    return store.withLock(function () {
+      var rows = store.read('Parametrages');
+      var cible = rows.filter(function (r) { return str(r.id) === id; })[0];
+      if (!cible) throw err('Paramétrage introuvable.');
+      if (!estAdmin && str(cible.id_appareil) !== app) throw err('Seul son auteur (même appareil) ou l\'administrateur peut supprimer ce paramétrage.');
+      store.write('Parametrages', rows.filter(function (r) { return str(r.id) !== id; }));
+      store.write('Resultats_tests', store.read('Resultats_tests').filter(function (r) { return str(r.id_parametrage) !== id; }));
+      journal(store, 'parametrage', 'supprimé : ' + str(cible.nom));
+      return { ok: true };
+    });
+  }
+
   var ACTIONS = {
     etat: etat, voter: voter, proposerMethode: proposerMethode, donnees: donnees,
     verifier: verifier, initialiser: initialiser, sauverConfig: sauverConfig, sauverIndicateurs: sauverIndicateurs,
     importerDonnees: importerDonnees, piloterVote: piloterVote, sauverRetenus: sauverRetenus,
-    sauverMethodes: sauverMethodes, sauverPoids: sauverPoids, genererFormules: genererFormules, listeVotes: listeVotes
+    sauverMethodes: sauverMethodes, sauverPoids: sauverPoids, genererFormules: genererFormules, listeVotes: listeVotes,
+    enregistrerParametrage: enregistrerParametrage, supprimerParametrage: supprimerParametrage
   };
-  var PUBLIQUES = { etat: 1, voter: 1, proposerMethode: 1, donnees: 1 };
+  var PUBLIQUES = { etat: 1, voter: 1, proposerMethode: 1, donnees: 1, enregistrerParametrage: 1, supprimerParametrage: 1 };
 
   function traiter(store, req) {
     req = req || {};

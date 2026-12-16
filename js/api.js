@@ -38,7 +38,13 @@ var Api = (function () {
   };
   LocalStore.prototype.adminKey = function () { return 'demo'; };
 
-  function url() { return localStorage.getItem(CLE_URL) || ''; }
+  // Seules sont acceptées : l'URL d'une Web App Apps Script, « demo », ou un serveur local de test
+  function urlValide(u) { return u === 'demo' || /^https:\/\/script\.google(usercontent)?\.com\/.+/.test(u) || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\//.test(u); }
+  function url() {
+    var u = localStorage.getItem(CLE_URL) || '';
+    if (u && !urlValide(u)) { localStorage.removeItem(CLE_URL); return ''; }
+    return u;
+  }
   function estDemo() { return url() === 'demo'; }
 
   function appeler(action, params) {
@@ -55,6 +61,7 @@ var Api = (function () {
     }
     return fetch(u, { method: 'POST', redirect: 'follow', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(req) })
       .then(function (rep) {
+        if (rep.status === 405 || rep.status === 404) throw new Error('Le lien de travail ne correspond pas à une Web App Google Apps Script active (code ' + rep.status + '). Utilisez le lien ou le code QR donné par l\'administrateur.');
         if (!rep.ok) throw new Error('Le serveur a répondu ' + rep.status + '.');
         return rep.text();
       })
@@ -72,8 +79,9 @@ var Api = (function () {
   }
 
   return {
-    appeler: appeler, url: url, estDemo: estDemo, idAppareil: idAppareil,
-    definirUrl: function (u) { localStorage.setItem(CLE_URL, (u || '').trim()); },
+    appeler: appeler, url: url, urlValide: urlValide, estDemo: estDemo, idAppareil: idAppareil,
+    definirUrl: function (u) { u = (u || '').trim(); if (u && !urlValide(u)) throw new Error('Lien invalide : il doit s\'agir de l\'URL de la Web App Google Apps Script (https://script.google.com/macros/s/…/exec).'); localStorage.setItem(CLE_URL, u); },
+    oublierUrl: function () { localStorage.removeItem(CLE_URL); },
     nom: function () { return localStorage.getItem(CLE_NOM) || ''; },
     definirNom: function (n) { localStorage.setItem(CLE_NOM, (n || '').trim()); },
     viderDemo: function () { localStorage.removeItem(CLE_DB); }
