@@ -1,0 +1,445 @@
+/*
+ * admin.js — Volet de paramétrage, chargé uniquement par admin.html.
+ * Connexion au Google Sheet, indicateurs et données par district, pilotage du vote,
+ * indicateurs retenus, modes de classement, poids.
+ */
+(function (A) {
+  'use strict';
+  var esc = A.esc, $ = A.$, $$ = A.$$, fmt = A.fmt, toast = A.toast;
+  var CLE = 'pev_admin_cle';
+  function cle() { return Api.estDemo() ? 'demo' : (sessionStorage.getItem(CLE) || localStorage.getItem(CLE) || ''); }
+  function adm(action, params, btn) { return A.appel(action, Object.assign({ cle: cle() }, params || {}), btn); }
+  function recharger(vue) { return A.chargerEtat().then(function () { A.donnees = null; A.aller(vue || A.vue); }); }
+
+  // ---------------------------------------------------------------- 0. connexion
+  function vueConnexion(m) {
+    var url = Api.url();
+    if (url && !A.etat) { A.chargerEtat().then(function () { vueConnexion(m); }, function (e) { A.etat = null; toast(e.message, 'erreur'); }); }
+    var base = location.href.split('#')[0].split('?')[0].replace(/admin\.html$/, 'index.html');
+    if (!/index\.html$/.test(base)) base = base.replace(/\/?$/, '/index.html');
+    var public_ = localStorage.getItem('pev_url_publique') || (location.protocol === 'https:' ? base : '');
+    var h = '<div class="carte"><h2>Connexion au Google Sheet</h2>' +
+      '<ol class="etapes small"><li>Créez un Google Sheet, ouvrez <b>Extensions › Apps Script</b> et collez le fichier <code>Code.gs</code> fourni.</li>' +
+      '<li>Lancez une fois la fonction <code>definirCleAdmin</code> (ou définissez la propriété <code>ADMIN_KEY</code>) : c\'est la clé administrateur.</li>' +
+      '<li>Déployez en <b>Application Web</b> (exécuter en tant que : moi ; accès : tout le monde) et copiez l\'URL se terminant par <code>/exec</code>.</li>' +
+      '<li>Collez l\'URL et la clé ci-dessous, puis initialisez le classeur.</li></ol>' +
+      '<label class="champ"><span>URL de la Web App Apps Script</span><input type="url" id="api" placeholder="https://script.google.com/macros/s/…/exec" value="' + esc(url === 'demo' ? '' : url) + '"></label>' +
+      '<label class="champ"><span>Clé administrateur</span><input type="password" id="cle" value="' + esc(Api.estDemo() ? '' : cle()) + '" autocomplete="off"></label>' +
+      '<label class="switch small" style="margin-bottom:10px"><input type="checkbox" id="memo"' + (localStorage.getItem(CLE) ? ' checked' : '') + '> Mémoriser la clé sur cet appareil</label>' +
+      '<div class="actions"><button class="btn primaire" id="tester">Se connecter et vérifier</button><button class="btn" id="demo">Mode démonstration (sans Google)</button></div>' +
+      '<p class="small muted" style="margin-top:10px">Connexion actuelle : <b>' + (url ? (url === 'demo' ? 'démonstration (données dans ce navigateur)' : esc(url)) : 'aucune') + '</b></p></div>';
+    if (url && A.etat) {
+      h += '<div class="carte"><h2>Initialisation du classeur</h2>' + (A.etat.initialise ?
+        '<div class="bandeau ok"><span class="ico">✅</span><div>Classeur initialisé : ' + A.etat.composantes.length + ' composantes, ' + A.etat.indicateurs.length + ' indicateurs.</div></div>' :
+        '<div class="bandeau alerte"><span class="ico">⏳</span><div>Classeur vide : créez les feuilles et chargez les données de départ.</div></div>') +
+        '<p class="small">Les <b>données de départ</b> sont celles du classeur <i>Donnees_Gavi_6.0_complet1.xlsx</i> (feuille « Indicateurs scénarios », 15/12/2026) : 20 indicateurs répartis en 4 composantes (Vaccination, Surveillance, Logistique, Qualité des données) et leurs valeurs pour 115 districts (11 valeurs manquantes, laissées vides).</p>' +
+        '<div class="actions"><button class="btn" id="init-vide">Créer / vérifier les feuilles</button><button class="btn primaire" id="init-seed">' + (A.etat.initialise ? 'Remplacer par les données de départ…' : 'Créer les feuilles et charger les données de départ') + '</button></div></div>';
+      h += '<div class="carte"><h2>Lien de travail des participants</h2>' +
+        '<label class="champ"><span>Adresse publique de la page participants (index.html hébergée, ex. GitHub Pages)</span><input type="url" id="pub" value="' + esc(public_) + '" placeholder="https://…/index.html"></label>' +
+        '<div id="lien-zone"></div></div>';
+    }
+    m.innerHTML = h;
+    $('#tester').onclick = function () {
+      var u = $('#api').value.trim(), k = $('#cle').value.trim();
+      if (!/^https:\/\/script\.google(usercontent)?\.com\//.test(u)) return toast('L\'URL doit être celle d\'une Web App Apps Script (https://script.google.com/…/exec).', 'erreur');
+      Api.definirUrl(u);
+      sessionStorage.setItem(CLE, k);
+      if ($('#memo').checked) localStorage.setItem(CLE, k); else localStorage.removeItem(CLE);
+      A.etat = null;
+      adm('verifier', {}, this).then(function () { toast('Connexion administrateur réussie.', 'ok'); return recharger('connexion'); }).then(function () { A.demarrerSuivi(); });
+    };
+    $('#demo').onclick = function () { Api.definirUrl('demo'); A.etat = null; recharger('connexion').then(function () { A.demarrerSuivi(); }); };
+    if ($('#init-vide')) $('#init-vide').onclick = function () { adm('initialiser', {}, this).then(function () { toast('Feuilles prêtes.', 'ok'); recharger(); }).catch(function () { }); };
+    if ($('#init-seed')) $('#init-seed').onclick = function () {
+      var b = this;
+      var go = function () {
+        var seed = window.PEV_SEED ? Promise.resolve(window.PEV_SEED) : fetch('data/seed.json').then(function (r) { return r.json(); });
+        seed.then(function (sd) {
+          toast('Envoi des données de départ au Google Sheet (20 à 60 secondes)…');
+          return adm('initialiser', { seed: sd, remplacer: true }, b);
+        }, function () { throw new Error('Fichier des données de départ introuvable (data/seed.js).'); })
+          .then(function () { toast('Données de départ chargées.', 'ok'); recharger(); })
+          .catch(function (e) { toast(e.message, 'erreur'); });
+      };
+      if (A.etat.initialise) A.confirmer('Remplacer les données ?', '<p>Les composantes, indicateurs, districts et données seront <b>remplacés</b> par les données de départ. Les votes ne sont pas effacés.</p>', 'Remplacer', true).then(go);
+      else go();
+    };
+    if ($('#pub')) {
+      var majLien = function () {
+        var p = $('#pub').value.trim();
+        localStorage.setItem('pev_url_publique', p);
+        var z = $('#lien-zone');
+        if (Api.estDemo()) { z.innerHTML = '<div class="bandeau info small"><span class="ico">ℹ️</span><div>En mode démonstration, ouvrez <a href="index.html" target="_blank">index.html</a> dans un autre onglet de ce navigateur pour voter.</div></div>'; return; }
+        if (!/^https:\/\//.test(p)) { z.innerHTML = '<p class="small muted">Saisissez l\'adresse https de la page participants pour générer le lien et le code QR.</p>'; return; }
+        var lien = p + (p.indexOf('?') >= 0 ? '&' : '?') + 'api=' + encodeURIComponent(Api.url());
+        var qr = '';
+        try { var q = qrcode(0, 'M'); q.addData(lien); q.make(); qr = '<div class="qr"><img alt="Code QR du lien" src="' + q.createDataURL(6, 2) + '"></div>'; } catch (e) { qr = '<p class="small muted">Code QR indisponible (lien trop long).</p>'; }
+        z.innerHTML = '<p class="small">Lien à transmettre aux participants (il ne contient pas la clé administrateur) :</p><code class="lien">' + esc(lien) + '</code>' +
+          '<div class="actions" style="margin:10px 0"><button class="btn" id="copier">📋 Copier</button><a class="btn" href="' + esc(lien) + '" target="_blank" rel="noopener">Ouvrir</a><button class="btn" id="enr-lien">Enregistrer dans le Google Sheet</button></div>' + qr;
+        $('#copier').onclick = function () { (navigator.clipboard ? navigator.clipboard.writeText(lien) : Promise.reject()).then(function () { toast('Lien copié.', 'ok'); }, function () { toast('Copie impossible : sélectionnez le lien.', 'erreur'); }); };
+        $('#enr-lien').onclick = function () { adm('sauverConfig', { config: { lien_utilisateur: lien } }, this).then(function () { toast('Lien enregistré (feuille Config).', 'ok'); }); };
+      };
+      $('#pub').oninput = majLien; majLien();
+    }
+  }
+
+  // ---------------------------------------------------------------- 1. indicateurs et données
+  function vueIndicateurs(m) {
+    var e = A.etat;
+    m.innerHTML = '<div class="carte center muted"><span class="spin"></span> Chargement des données…</div>';
+    A.chargerDonnees(true).then(function (d) {
+      var compte = {}, manq = {};
+      d.valeurs.forEach(function (v) { compte[v[1]] = (compte[v[1]] || 0) + 1; if (v[2] === null) manq[v[1]] = (manq[v[1]] || 0) + 1; });
+      var comps = e.composantes.map(function (c) { return Object.assign({}, c); });
+      var inds = e.indicateurs.map(function (i) { return Object.assign({}, i); });
+      var rendre = function () {
+        var h = '<div class="carte"><h2>Composantes</h2><div class="table-wrap"><table class="t"><thead><tr><th>Code</th><th>Nom affiché</th><th>Couleur</th><th></th></tr></thead><tbody>' +
+          comps.map(function (c, k) { return '<tr><td><input type="text" data-cc="' + k + '" data-f="id" value="' + esc(c.id) + '"></td><td><input type="text" data-cc="' + k + '" data-f="nom" value="' + esc(c.nom) + '"></td><td><input type="color" data-cc="' + k + '" data-f="couleur" value="' + esc(c.couleur || '#1b6ca8') + '"></td><td><button class="btn petit danger" data-supc="' + k + '">Supprimer</button></td></tr>'; }).join('') +
+          '</tbody></table></div><div class="actions" style="margin-top:8px"><button class="btn petit" id="aj-c">+ Composante</button></div></div>';
+        h += '<div class="carte"><h2>Indicateurs (' + inds.length + ')</h2><p class="small muted">Code unique, composante, libellé, orientation (Effectif / Équité / Les deux), unité, sens (+ : plus la valeur est élevée, plus le district est prioritaire ; − : l\'inverse) et source. Un indicateur inactif n\'est pas proposé au vote.</p>' +
+          '<div class="table-wrap"><table class="t"><thead><tr><th>Code</th><th>Composante</th><th class="wrap">Libellé</th><th>Orientation</th><th>Unité</th><th>Sens</th><th class="wrap">Source</th><th>Actif</th><th class="n">Valeurs</th><th></th></tr></thead><tbody>' +
+          inds.map(function (i, k) {
+            return '<tr><td><input type="text" data-ii="' + k + '" data-f="id" value="' + esc(i.id) + '" style="width:70px"></td>' +
+              '<td><select data-ii="' + k + '" data-f="composante">' + comps.map(function (c) { return '<option' + (c.id === i.composante ? ' selected' : '') + ' value="' + esc(c.id) + '">' + esc(c.nom) + '</option>'; }).join('') + '</select></td>' +
+              '<td class="wrap"><input type="text" data-ii="' + k + '" data-f="libelle" value="' + esc(i.libelle) + '" style="min-width:280px"></td>' +
+              '<td><select data-ii="' + k + '" data-f="type">' + ['Effectif', 'Équité', 'Les deux', ''].map(function (t) { return '<option' + (t === i.type ? ' selected' : '') + '>' + t + '</option>'; }).join('') + '</select></td>' +
+              '<td><input type="text" data-ii="' + k + '" data-f="unite" value="' + esc(i.unite) + '" style="width:130px"></td>' +
+              '<td><select data-ii="' + k + '" data-f="sens"><option value="+"' + (i.sens !== '-' ? ' selected' : '') + '>+</option><option value="-"' + (i.sens === '-' ? ' selected' : '') + '>−</option></select></td>' +
+              '<td class="wrap"><input type="text" data-ii="' + k + '" data-f="source" value="' + esc(i.source) + '" style="min-width:220px"></td>' +
+              '<td class="center"><input type="checkbox" data-ii="' + k + '" data-f="actif"' + (i.actif ? ' checked' : '') + '></td>' +
+              '<td class="n">' + (compte[i.id] || 0) + (manq[i.id] ? ' <span class="etiq rouge" title="valeurs manquantes">' + manq[i.id] + ' vides</span>' : '') + '</td>' +
+              '<td><button class="btn petit danger" data-supi="' + k + '">✕</button></td></tr>';
+          }).join('') + '</tbody></table></div>' +
+          '<div class="actions" style="margin-top:10px"><button class="btn petit" id="aj-i">+ Indicateur</button><button class="btn primaire" id="enr-i">Enregistrer composantes et indicateurs</button></div>' +
+          '<details style="margin-top:12px"><summary><b>Ajouter beaucoup d\'indicateurs d\'un coup</b></summary><p class="small muted">Collez une ligne par indicateur, colonnes séparées par une tabulation (copie d\'Excel) ou un point-virgule : ' +
+          '<b>Code ; Composante ; Libellé ; Orientation (Effectif, Équité ou Les deux) ; Unité ; Sens (+ ou −) ; Source</b>. Seuls les trois premiers sont obligatoires. Une composante inconnue est créée ; un code existant est mis à jour. ' +
+          'Pensez ensuite à « Enregistrer », puis à importer les valeurs par district ci-dessous.</p><textarea id="masse-txt" placeholder="I21&#9;Vaccination&#9;Nb d\'enfants non vaccinés VPI1&#9;Effectif&#9;enfants&#9;+&#9;DHIS2 2025"></textarea>' +
+          '<div class="actions" style="margin-top:8px"><button class="btn" id="masse-go">Ajouter au tableau</button></div></details></div>';
+        h += '<div class="carte"><h2>Données par district</h2><p class="small muted">Deux formats, copiés depuis Excel ou Google Sheets (tabulation ou point-virgule ; virgule décimale acceptée) :<br>• <b>un indicateur</b> : deux colonnes <b>District</b> et <b>Valeur</b>, pour l\'indicateur choisi dans la liste ;<br>• <b>plusieurs indicateurs</b> : un tableau dont la 1<sup>re</sup> ligne est <b>District</b> suivi des <b>codes</b> des indicateurs (ex. District, I21, I22, …), une ligne par district (la liste est alors ignorée). ' +
+          'Une cellule vide = donnée manquante (jamais imputée). Les valeurs existantes des indicateurs importés sont <b>remplacées</b>. Districts connus : ' + d.districts.length + '.</p>' +
+          '<div class="grille g2"><div><label class="champ"><span>Indicateur</span><select id="imp-ind">' + e.indicateurs.map(function (i) { return '<option value="' + esc(i.id) + '">' + esc(i.id + ' – ' + i.libelle) + '</option>'; }).join('') + '</select></label>' +
+          '<label class="champ"><span>Période / année (facultatif)</span><input type="text" id="imp-per" placeholder="ex. 2022-2026"></label>' +
+          '<label class="champ"><span>Source (facultatif)</span><input type="text" id="imp-src" placeholder="ex. DHIS2, extraction du 10/12/2026"></label></div>' +
+          '<div><label class="champ"><span>Données collées</span><textarea id="imp-txt" placeholder="Ambalavao&#9;689,78&#10;Ambanja&#9;512"></textarea></label></div></div>' +
+          '<div class="actions"><button class="btn" id="imp-ver">Vérifier</button><button class="btn primaire" id="imp-go" disabled>Importer</button><button class="btn" id="exp">⬇ Exporter toutes les données (CSV)</button></div><div id="imp-res" style="margin-top:10px"></div></div>';
+        m.innerHTML = h;
+        brancher();
+      };
+      var brancher = function () {
+        $$('[data-cc]', m).forEach(function (x) { x.oninput = function () { comps[x.dataset.cc][x.dataset.f] = x.value; }; });
+        $$('[data-ii]', m).forEach(function (x) { x.onchange = x.oninput = function () { inds[x.dataset.ii][x.dataset.f] = x.type === 'checkbox' ? x.checked : x.value; }; });
+        $$('[data-supc]', m).forEach(function (b) { b.onclick = function () { var c = comps[b.dataset.supc]; if (inds.some(function (i) { return i.composante === c.id; })) return toast('Composante utilisée par des indicateurs.', 'erreur'); comps.splice(b.dataset.supc, 1); rendre(); }; });
+        $$('[data-supi]', m).forEach(function (b) { b.onclick = function () { inds.splice(b.dataset.supi, 1); rendre(); }; });
+        $('#aj-c').onclick = function () { comps.push({ id: 'Nouvelle composante', nom: 'Nouvelle composante', couleur: '#5b6b2f' }); rendre(); };
+        $('#aj-i').onclick = function () { var n = inds.length + 1; var id; do { id = 'I' + (n < 10 ? '0' : '') + n; n++; } while (inds.some(function (i) { return i.id === id; })); inds.push({ id: id, composante: comps[0] ? comps[0].id : '', libelle: '', type: '', unite: '', sens: '+', source: '', actif: true }); rendre(); };
+        $('#masse-go').onclick = function () {
+          var n = 0, err = [], couleurs = ['#1b6ca8', '#b5541c', '#2f7d4f', '#7a4fa0', '#a8326e', '#5b6b2f', '#0f7c8c', '#8c6d0f'];
+          $('#masse-txt').value.split(/\r?\n/).forEach(function (l, k) {
+            if (!l.trim()) return;
+            var p = l.split(/\t|;/).map(function (x) { return x.trim(); });
+            if (/^code$/i.test(p[0])) return;
+            if (!p[0] || !p[1] || !p[2]) { err.push('ligne ' + (k + 1)); return; }
+            if (!comps.some(function (c) { return c.id === p[1]; })) comps.push({ id: p[1], nom: p[1], couleur: couleurs[comps.length % couleurs.length] });
+            var t = (p[3] || '').toLowerCase(), type = /deux/.test(t) ? 'Les deux' : /^é|^eq|^éq/.test(t) ? 'Équité' : /^eff/.test(t) ? 'Effectif' : '';
+            var o = { id: p[0], composante: p[1], libelle: p[2], type: type, unite: p[4] || '', sens: /^[-−]/.test(p[5] || '') ? '-' : '+', source: p[6] || '', actif: true };
+            var ex = inds.filter(function (i) { return i.id === o.id; })[0];
+            if (ex) Object.assign(ex, o); else inds.push(o);
+            n++;
+          });
+          rendre();
+          toast(n + ' indicateur(s) ajouté(s) ou mis à jour' + (err.length ? ' ; lignes ignorées (code, composante ou libellé manquant) : ' + err.join(', ') : '') + '. Cliquez sur « Enregistrer ».', err.length ? 'erreur' : 'ok');
+        };
+        $('#enr-i').onclick = function () {
+          var payload = inds.map(function (i) { return { id: i.id, composante: i.composante, libelle: i.libelle, type: i.type, unite: i.unite, sens: i.sens, source: i.source, actif: !!i.actif }; });
+          adm('sauverIndicateurs', { composantes: comps, indicateurs: payload }, this).then(function () { toast('Enregistré dans le Google Sheet.', 'ok'); recharger(); });
+        };
+        var lignes = null, codesImp = [];
+        $('#imp-ver').onclick = function () {
+          var connus = {}; d.districts.forEach(function (x) { connus[x.district.toLowerCase()] = x.district; });
+          var codes = {}; e.indicateurs.forEach(function (i) { codes[i.id.toLowerCase()] = i.id; });
+          var rows = $('#imp-txt').value.split(/\r?\n/).filter(function (l) { return l.trim(); }).map(function (l) { return l.split(/\t|;/).map(function (x) { return x.trim(); }); });
+          var ok = [], inconnus = [], invalides = [], codesInc = [];
+          var large = rows.length && rows[0].length >= 2 && /^district/i.test(rows[0][0]) && rows[0].slice(1).some(function (c) { return codes[c.toLowerCase()]; });
+          var cols;
+          if (large) {
+            cols = rows[0].slice(1).map(function (c) { var v = codes[c.toLowerCase()]; if (!v && c) codesInc.push(c); return v; });
+            rows = rows.slice(1);
+          } else {
+            cols = [$('#imp-ind').value];
+            rows = rows.filter(function (p) { return !/^district$/i.test(p[0]); });
+          }
+          codesImp = cols.filter(Boolean);
+          rows.forEach(function (p, n) {
+            var vrai = connus[(p[0] || '').toLowerCase()];
+            if (!vrai) { inconnus.push(p[0]); return; }
+            cols.forEach(function (id, j) {
+              if (!id) return;
+              var brut = (p[j + 1] || '').replace(/\s/g, '').replace(',', '.');
+              if (brut === '') { ok.push([vrai, id, null]); return; }
+              var v = Number(brut);
+              if (!isFinite(v)) { invalides.push(vrai + ' / ' + id + ' : « ' + p[j + 1] + ' »'); return; }
+              ok.push([vrai, id, v]);
+            });
+          });
+          var vus = {}, dvus = {}, doublons = [];
+          ok.forEach(function (x) { var k = x[0] + '|' + x[1]; if (vus[k]) doublons.push(x[0]); vus[k] = 1; dvus[x[0]] = 1; });
+          var absents = d.districts.filter(function (x) { return !dvus[x.district]; }).map(function (x) { return x.district; });
+          lignes = (inconnus.length || invalides.length || doublons.length || codesInc.length || !ok.length) ? null : ok;
+          $('#imp-go').disabled = !lignes;
+          $('#imp-res').innerHTML = '<div class="bandeau ' + (lignes ? 'ok' : 'danger') + ' small"><span class="ico">' + (lignes ? '✅' : '⚠️') + '</span><div>' +
+            (large ? 'Tableau à plusieurs indicateurs : ' + esc(codesImp.join(', ')) + '.<br>' : 'Indicateur ' + esc(codesImp[0]) + '.<br>') +
+            ok.length + ' valeur(s) reconnue(s) dont ' + ok.filter(function (x) { return x[2] === null; }).length + ' vide(s).' +
+            (codesInc.length ? '<br><b>Codes d\'indicateurs inconnus</b> (créez-les d\'abord dans le tableau des indicateurs) : ' + esc(codesInc.join(', ')) : '') +
+            (inconnus.length ? '<br><b>Districts inconnus</b> (corrigez l\'orthographe) : ' + esc(inconnus.join(', ')) : '') +
+            (invalides.length ? '<br><b>Valeurs non numériques</b> : ' + esc(invalides.slice(0, 20).join(' ; ')) + (invalides.length > 20 ? '…' : '') : '') +
+            (doublons.length ? '<br><b>Districts en double</b> : ' + esc(doublons.join(', ')) : '') +
+            (absents.length ? '<br>Districts sans ligne (resteront manquants) : ' + absents.length + (absents.length <= 15 ? ' (' + esc(absents.join(', ')) + ')' : '') : '') + '</div></div>';
+        };
+        $('#imp-go').onclick = function () {
+          if (!lignes) return;
+          A.confirmer('Importer les données', '<p>Les valeurs de <b>' + esc(codesImp.join(', ')) + '</b> seront remplacées par ' + lignes.length + ' valeur(s).</p>', 'Importer').then(function () {
+            adm('importerDonnees', { valeurs: lignes, remplacer_indicateurs: codesImp, periode: $('#imp-per').value, source: $('#imp-src').value }, $('#imp-go'))
+              .then(function () { toast('Données importées.', 'ok'); recharger(); });
+          });
+        };
+        $('#exp').onclick = function () {
+          var ids = e.indicateurs.map(function (i) { return i.id; });
+          var tab = {}; d.valeurs.forEach(function (v) { (tab[v[0]] = tab[v[0]] || {})[v[1]] = v[2]; });
+          var q = function (v) { v = v === null || v === undefined ? '' : String(v); return /[;"\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+          var txt = ['Région;District;' + ids.join(';')].concat(d.districts.map(function (x) { return [q(x.region), q(x.district)].concat(ids.map(function (i) { var v = (tab[x.district] || {})[i]; return v === null || v === undefined ? '' : String(v).replace('.', ','); })).join(';'); })).join('\n');
+          var a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['﻿' + txt], { type: 'text/csv' })); a.download = 'donnees_districts.csv'; a.click();
+        };
+      };
+      rendre();
+    });
+  }
+
+  // ---------------------------------------------------------------- 2. pilotage du vote
+  function vuePilotage(m) {
+    var e = A.etat, cfg = e.config, r = e.resultats;
+    var aVotes = r.nb_bulletins > 0 || r.tours_figes.length > 0 || cfg.tour_actif > 1;
+    var fige = r.tours_figes.indexOf(cfg.tour_actif) >= 0;
+    var h = '<div class="grille g2"><div class="carte"><h2>Paramètres du vote</h2>' +
+      '<label class="champ"><span>Titre de l\'atelier</span><input type="text" id="c-titre" value="' + esc(cfg.titre) + '"></label>' +
+      '<div class="grille g2"><label class="champ"><span>Nombre de tours</span><input type="number" min="1" max="20" id="c-tours" value="' + cfg.nb_tours + '"></label>' +
+      '<label class="champ"><span>Bulletins par appareil et par tour</span><input type="number" min="1" max="50" id="c-max" value="' + cfg.votes_max_par_appareil + '"></label></div>' +
+      '<label class="champ"><span>Mode de tirage' + (aVotes ? ' (verrouillé : des votes existent)' : '') + '</span><select id="c-mode"' + (aVotes ? ' disabled' : '') + '>' +
+      '<option value="sans_remise"' + (cfg.mode_tirage === 'sans_remise' ? ' selected' : '') + '>Sans remise – le gagnant d\'un tour est retiré des tours suivants</option>' +
+      '<option value="avec_remise"' + (cfg.mode_tirage === 'avec_remise' ? ' selected' : '') + '>Avec remise – tous les indicateurs restent en lice, voix cumulées</option></select></label>' +
+      '<label class="switch" style="margin-bottom:10px"><input type="checkbox" id="c-rep"' + (cfg.report_abstention === 'OUI' ? ' checked' : '') + '> Autoriser le report d\'une abstention sur une autre composante</label>' +
+      '<label class="champ"><span>Rafraîchissement des résultats (secondes)</span><input type="number" min="3" max="120" id="c-raf" value="' + cfg.rafraichissement_s + '"></label>' +
+      '<button class="btn primaire" id="c-enr">Enregistrer</button></div>';
+    h += '<div class="carte"><h2>Déroulement</h2><div class="kpis"><div class="kpi"><div class="v">' + cfg.tour_actif + ' / ' + cfg.nb_tours + '</div><div class="l">tour actif</div></div>' +
+      '<div class="kpi"><div class="v" style="color:' + (r.votes_clos ? 'var(--gris)' : r.vote_ouvert ? 'var(--ok)' : 'var(--alerte)') + '">' + (r.votes_clos ? 'Clos' : r.vote_ouvert ? 'Ouvert' : 'Fermé') + '</div><div class="l">état du vote' + (fige ? ' · tour figé' : '') + '</div></div>' +
+      '<div class="kpi"><div class="v">' + r.nb_bulletins + '</div><div class="l">bulletins reçus</div></div></div>' +
+      '<div class="actions">' +
+      (r.votes_clos ? '<button class="btn" data-op="rouvrir">Rouvrir les votes</button>' :
+        (r.vote_ouvert ? '<button class="btn" data-op="suspendre">⏸ Suspendre</button><button class="btn primaire" data-op="fermer_tour">⏹ Fermer et figer le tour ' + cfg.tour_actif + '</button>' :
+          (fige ? (cfg.tour_actif < cfg.nb_tours ? '<button class="btn primaire" data-op="tour_suivant">▶ Ouvrir le tour ' + (cfg.tour_actif + 1) + '</button>' : '') :
+            '<button class="btn succes" data-op="ouvrir">▶ Ouvrir le vote du tour ' + cfg.tour_actif + '</button>' + (r.nb_bulletins ? '<button class="btn" data-op="fermer_tour">Figer le tour ' + cfg.tour_actif + '</button>' : ''))) +
+        '<button class="btn" data-op="clore">🔒 Clôturer définitivement</button>') +
+      '<button class="btn danger" data-op="reinitialiser">Réinitialiser les votes…</button></div>' +
+      '<p class="small muted" style="margin-top:10px">Fermer un tour fige son classement (feuille <i>Resultats_figes</i>). En tirage sans remise, l\'indicateur arrivé en tête de chaque composante (ex aequo compris) est retiré des listes du tour suivant. ' +
+      'La clôture fige le dernier tour et le classement final.</p></div></div>';
+    h += '<div id="res-admin"></div><div class="carte"><h2>Participants et bulletins</h2><div id="participants" class="small muted">Chargement…</div></div>';
+    m.innerHTML = h;
+    var resZone = $('#res-admin');
+    A.vueResultats(resZone);
+    $('#c-enr').onclick = function () {
+      var c = { titre: $('#c-titre').value.trim(), nb_tours: Number($('#c-tours').value), votes_max_par_appareil: Number($('#c-max').value), report_abstention: $('#c-rep').checked ? 'OUI' : 'NON', rafraichissement_s: Number($('#c-raf').value) };
+      if (!aVotes) c.mode_tirage = $('#c-mode').value;
+      adm('sauverConfig', { config: c }, this).then(function () { toast('Paramètres enregistrés.', 'ok'); recharger(); });
+    };
+    $$('[data-op]', m).forEach(function (b) {
+      b.onclick = function () {
+        var op = b.dataset.op, p = { operation: op };
+        var go = function () { adm('piloterVote', p, b).then(function () { toast('C\'est fait.', 'ok'); recharger(); }); };
+        if (op === 'reinitialiser') {
+          A.modale('<h2>Réinitialiser les votes</h2><p>Tous les bulletins et résultats figés seront <b>effacés</b> du Google Sheet et le vote repartira au tour 1. Les indicateurs et les données ne sont pas touchés.</p><label class="champ"><span>Tapez REINITIALISER pour confirmer</span><input type="text" id="conf"></label><div class="actions" style="justify-content:flex-end"><button class="btn" data-fermer>Annuler</button><button class="btn danger plein" id="go">Réinitialiser</button></div>',
+            function (v, fermer) { $('#go', v).onclick = function () { p.confirmation = $('#conf', v).value.trim(); fermer(); go(); }; });
+        } else if (op === 'clore') {
+          A.confirmer('Clôturer les votes', '<p>Le tour en cours sera figé et le classement final ne bougera plus. Vous pourrez rouvrir si nécessaire.</p>', 'Clôturer').then(go);
+        } else if (op === 'tour_suivant') { p.ouvrir = true; go(); }
+        else go();
+      };
+    });
+    adm('listeVotes', {}).then(function (d) {
+      var t = {};
+      d.votes.forEach(function (v) { var k = v.id_appareil + '|' + v.nom; t[k] = t[k] || { nom: v.nom, app: v.id_appareil, tours: {}, der: '' }; t[k].tours[v.tour] = t[k].tours[v.tour] || {}; t[k].tours[v.tour][v.id_bulletin] = 1; if (String(v.horodatage) > t[k].der) t[k].der = String(v.horodatage); });
+      var l = Object.keys(t).map(function (k) { return t[k]; }).sort(function (a, b) { return a.nom.localeCompare(b.nom); });
+      $('#participants').innerHTML = l.length ? '<div class="table-wrap" style="max-height:340px"><table class="t"><thead><tr><th>Nom</th><th>Appareil</th><th>Bulletins par tour</th><th>Dernier vote</th></tr></thead><tbody>' +
+        l.map(function (x) { return '<tr><td>' + esc(x.nom) + '</td><td><code>' + esc(String(x.app).slice(0, 13)) + '…</code></td><td>' + Object.keys(x.tours).map(function (tt) { return 'T' + tt + ' : ' + Object.keys(x.tours[tt]).length; }).join(' · ') + '</td><td>' + esc(x.der) + '</td></tr>'; }).join('') +
+        '</tbody></table></div><p class="small muted">' + l.length + ' participant(s). Le détail des bulletins est dans la feuille « Votes ».</p>' : 'Aucun bulletin pour l\'instant.';
+    }).catch(function () { $('#participants').textContent = 'Liste indisponible (clé administrateur ?).'; });
+  }
+
+  // ---------------------------------------------------------------- 3. indicateurs retenus
+  function vueRetenus(m) {
+    var e = A.etat, r = e.resultats, cfg = e.config;
+    var choix = {}; e.indicateurs.forEach(function (i) { if (i.retenu) choix[i.id] = true; });
+    var h = '<div class="carte"><h2>Indicateurs retenus pour le classement des districts</h2><p class="small muted">Cochez librement les indicateurs qui entreront dans le calcul (n\'importe quel indicateur, quel que soit son rang), ou partez des <b>n premiers de chaque composante</b>' + (cfg.mode_tirage === 'sans_remise' ? ' ou des gagnants des tours' : '') + '. Pour comparer plusieurs sélections avant de décider, utilisez l\'onglet « Simulateur ».' +
+      (r.votes_clos ? '' : ' <b>Les votes ne sont pas encore clos</b> : le classement peut encore changer.') + '</p>' +
+      '<div class="actions">' + (cfg.mode_tirage === 'sans_remise' ? '<button class="btn" id="sugg">Gagnants des tours</button>' : '') + '<button class="btn" id="sugg-n">Les n premiers par composante</button><label class="small">n = <input type="number" id="n-sugg" min="1" max="50" value="' + cfg.nb_tours + '" style="width:70px"></label>' +
+      '<button class="btn" id="aucun">Tout décocher</button></div></div><div class="grille g2">';
+    e.composantes.forEach(function (c) {
+      var rc = r.composantes.filter(function (x) { return x.composante === c.id; })[0];
+      h += '<div class="carte" style="border-top:5px solid ' + esc(c.couleur) + '"><h3 style="color:' + esc(c.couleur) + '">' + esc(c.nom) + '</h3><table class="t"><thead><tr><th></th><th>Rang</th><th class="wrap">Indicateur</th><th class="n">Voix</th></tr></thead><tbody>' +
+        rc.final.map(function (x) { var i = A.ind(x.indicateur); return '<tr><td><input type="checkbox" data-ret="' + esc(x.indicateur) + '"' + (choix[x.indicateur] ? ' checked' : '') + '></td><td>' + x.rang + '</td><td class="wrap"><b>' + esc(x.indicateur) + '</b> ' + esc(i ? i.libelle : '') + (x.tour_gagne ? ' <span class="etiq or">tour ' + x.tour_gagne + '</span>' : '') + '</td><td class="n">' + x.voix + '</td></tr>'; }).join('') +
+        '</tbody></table></div>';
+    });
+    h += '</div>';
+    m.innerHTML = h;
+    var b = $('#barre'); b.classList.remove('hidden');
+    b.innerHTML = '<div class="in"><span class="small" id="nb-ret"></span><button class="btn primaire" id="enr-ret">Enregistrer la sélection</button></div>';
+    var maj = function () { $('#nb-ret').textContent = $$('[data-ret]:checked').length + ' indicateur(s) retenu(s)'; };
+    $$('[data-ret]').forEach(function (x) { x.onchange = maj; }); maj();
+    $('#aucun').onclick = function () { $$('[data-ret]').forEach(function (x) { x.checked = false; }); maj(); };
+    var suggerer = function (parN) {
+      var n = Number($('#n-sugg').value) || 1;
+      $$('[data-ret]').forEach(function (x) { x.checked = false; });
+      r.composantes.forEach(function (rc) {
+        rc.final.forEach(function (x) {
+          var ok = parN ? (x.rang <= n && x.voix > 0) : !!x.tour_gagne;
+          if (ok) $('[data-ret="' + x.indicateur + '"]').checked = true;
+        });
+      });
+      maj();
+    };
+    if ($('#sugg')) $('#sugg').onclick = function () { suggerer(false); };
+    $('#sugg-n').onclick = function () { suggerer(true); };
+    $('#enr-ret').onclick = function () {
+      var ids = $$('[data-ret]:checked').map(function (x) { return x.dataset.ret; });
+      if (!ids.length) return toast('Cochez au moins un indicateur.', 'erreur');
+      adm('sauverRetenus', { retenus: ids }, this).then(function () { toast('Sélection enregistrée. Passez aux modes de classement.', 'ok'); recharger(); });
+    };
+  }
+
+  // ---------------------------------------------------------------- 4. modes de classement (admin)
+  function vueMethodesAdmin(m) {
+    var e = A.etat, cfg = e.config, r = A.retenus();
+    m.innerHTML = '<div class="carte center muted"><span class="spin"></span></div>';
+    A.chargerDonnees(true).then(function (d) {
+      var props = d.propositions || {};
+      var h = '<div class="carte"><h2>Modes de classement</h2>' + A.cartesMethodes() + '</div>';
+      if (!r.length) { m.innerHTML = h + '<div class="bandeau alerte"><span class="ico">⏳</span><div>Choisissez d\'abord les indicateurs retenus.</div></div>'; return; }
+      h += '<div class="carte"><h3>Méthode par indicateur</h3><div class="table-wrap"><table class="t"><thead><tr><th class="wrap">Indicateur</th><th>Sens</th><th>Méthode</th><th>Paramètre</th><th class="wrap">Propositions des participants</th></tr></thead><tbody>' +
+        r.map(function (i) {
+          var p = props[i.id] || {};
+          var tp = Object.keys(p).sort(function (a, b) { return p[b] - p[a]; }).map(function (k) { return esc(k.replace(/^(\w+)/, function (x) { return (e.methodes[x] || {}).nom || x; })) + ' : <b>' + p[k] + '</b>'; }).join('<br>');
+          return '<tr><td class="wrap"><b>' + esc(i.id) + '</b> ' + esc(i.libelle) + '<div class="small muted">' + esc(A.comp(i.composante).nom) + ' · ' + esc(i.unite) + '</div></td>' +
+            '<td><select data-sens="' + esc(i.id) + '"><option value="+"' + (i.sens !== '-' ? ' selected' : '') + '>+ (élevé = prioritaire)</option><option value="-"' + (i.sens === '-' ? ' selected' : '') + '>− (faible = prioritaire)</option></select></td>' +
+            '<td><select data-meth="' + esc(i.id) + '">' + Object.keys(e.methodes).map(function (k) { return '<option value="' + k + '"' + (i.methode === k ? ' selected' : '') + '>' + esc(e.methodes[k].nom) + '</option>'; }).join('') + '</select></td>' +
+            '<td><input type="text" data-par="' + esc(i.id) + '" value="' + esc(i.parametre) + '" placeholder="' + (i.methode === 'seuils' ? 'ex. 50;80' : i.methode === 'quantiles' ? 'ex. 5' : '') + '" style="width:110px"></td>' +
+            '<td class="wrap small">' + (tp || '<span class="muted">aucune</span>') + '</td></tr>';
+        }).join('') + '</tbody></table></div><p class="small muted">Seuils : valeurs croissantes séparées par « ; » dans l\'unité de l\'indicateur (ex. pour une proportion 0-1 : 0,05;0,1 s\'écrit 0.05;0.1). Quantiles : nombre de classes (4 = quartiles, 5 = quintiles).</p>' +
+        '<div class="actions"><button class="btn primaire" id="enr-m">Enregistrer et régénérer les formules</button><button class="btn" id="tout-pct">Tout en rang percentile</button></div></div>';
+      h += '<div class="carte"><h3>Règles de classement des districts</h3><div class="grille g3">' +
+        '<label class="champ"><span>k : Priorité 1 si score ≥ moyenne + k × écart-type</span><input type="number" step="0.1" id="k" value="' + cfg.k_ecart_type + '"></label>' +
+        '<label class="champ"><span>Données manquantes</span><select id="manq"><option value="neutre"' + (cfg.manquants === 'neutre' ? ' selected' : '') + '>Score neutre (comme le classeur Excel)</option><option value="renormaliser"' + (cfg.manquants === 'renormaliser' ? ' selected' : '') + '>Ignorer l\'indicateur et renormaliser les poids</option></select></label>' +
+        '<label class="champ"><span>Score neutre</span><input type="number" id="neutre" value="' + cfg.valeur_neutre + '"></label></div>' +
+        '<button class="btn" id="enr-r">Enregistrer les règles</button></div>';
+      m.innerHTML = h;
+      $$('[data-meth]').forEach(function (s) { s.onchange = function () { var p = $('[data-par="' + s.dataset.meth + '"]'); p.placeholder = s.value === 'seuils' ? 'ex. 50;80' : s.value === 'quantiles' ? 'ex. 5' : ''; if (s.value === 'quantiles' && !p.value) p.value = '5'; }; });
+      $('#tout-pct').onclick = function () { $$('[data-meth]').forEach(function (s) { s.value = 'percentile'; }); $$('[data-par]').forEach(function (p) { p.value = ''; }); };
+      $('#enr-m').onclick = function () {
+        var meth = r.map(function (i) { var mm = $('[data-meth="' + i.id + '"]').value; return { indicateur: i.id, methode: mm, parametre: (mm === 'seuils' || mm === 'quantiles') ? $('[data-par="' + i.id + '"]').value.trim() : '', sens: $('[data-sens="' + i.id + '"]').value }; });
+        adm('sauverMethodes', { methodes: meth }, this).then(function () { toast('Méthodes enregistrées.', 'ok'); recharger(); });
+      };
+      $('#enr-r').onclick = function () {
+        adm('sauverConfig', { config: { k_ecart_type: Number($('#k').value), manquants: $('#manq').value, valeur_neutre: Number($('#neutre').value) } }, this).then(function () { toast('Règles enregistrées.', 'ok'); recharger(); });
+      };
+    });
+  }
+
+  // ---------------------------------------------------------------- 5. poids (admin)
+  function vuePoidsAdmin(m) {
+    var e = A.etat, r = A.retenus();
+    if (!r.length) { m.innerHTML = '<div class="bandeau alerte"><span class="ico">⏳</span><div>Choisissez d\'abord les indicateurs retenus.</div></div>'; return; }
+    var P = {}; r.forEach(function (i) { P[i.id] = { e: i.poids_effectif, q: i.poids_equite }; });
+    var axes = {}; e.composantes.forEach(function (c, k) { axes[c.id] = [50, 20, 15, 15][k] || 0; });
+    var h = '<div class="carte"><h2>Pondération en plénière</h2><p class="small muted">Deux systèmes, chacun totalisant <b>100</b> : <b>orienté effectif</b> (valeurs absolues : nombre d\'enfants…) et <b>orienté équité</b> (taux, écarts de couverture…). ' +
+      'Un poids 0 retire l\'indicateur du système.</p>' +
+      '<details><summary class="small"><b>Aide : proposer des poids à partir des composantes</b></summary><p class="small muted">Le poids de chaque composante est réparti à parts égales entre ses indicateurs retenus de l\'orientation correspondante (Effectif → système effectif, Équité → système équité, Les deux → les deux). Avec 50/20/15/15 et les 20 indicateurs, on retrouve exactement les scénarios du classeur Excel.</p><div class="grille g4">' +
+      e.composantes.map(function (c) { return '<label class="champ"><span>' + esc(c.nom) + '</span><input type="number" data-axe="' + esc(c.id) + '" value="' + axes[c.id] + '"></label>'; }).join('') +
+      '</div><div class="actions"><button class="btn" id="prop-axes">Proposer</button><button class="btn" id="egal">Répartir à parts égales</button><button class="btn" id="zero">Tout à zéro</button></div></details></div>';
+    h += '<div class="carte"><div class="table-wrap"><table class="t"><thead><tr><th>Composante</th><th class="wrap">Indicateur</th><th>Orientation</th><th class="n">Poids orienté effectif</th><th class="n">Poids orienté équité</th></tr></thead><tbody>' +
+      r.map(function (i) { return '<tr><td>' + esc(A.comp(i.composante).nom) + '</td><td class="wrap"><b>' + esc(i.id) + '</b> ' + esc(i.libelle) + '</td><td>' + esc(i.type) + '</td>' +
+        '<td class="n"><input type="number" min="0" step="0.5" data-pe="' + esc(i.id) + '" value="' + P[i.id].e + '"></td><td class="n"><input type="number" min="0" step="0.5" data-pq="' + esc(i.id) + '" value="' + P[i.id].q + '"></td></tr>'; }).join('') +
+      '<tr><th colspan="3">Total (doit être égal à 100)</th><th class="n total" id="te"></th><th class="n total" id="tq"></th></tr></tbody></table></div>' +
+      '<label class="switch" style="margin-top:12px"><input type="checkbox" id="valide"' + (e.config.parametres_valides === 'OUI' ? ' checked' : '') + '> Méthodes et poids validés en plénière</label></div>';
+    m.innerHTML = h;
+    var b = $('#barre'); b.classList.remove('hidden');
+    b.innerHTML = '<div class="in"><span class="small" id="etat-p"></span><button class="btn primaire" id="enr-p">Enregistrer et générer les formules</button></div>';
+    var maj = function () {
+      var te = 0, tq = 0;
+      $$('[data-pe]').forEach(function (x) { te += Number(x.value) || 0; }); $$('[data-pq]').forEach(function (x) { tq += Number(x.value) || 0; });
+      var ok = Math.abs(te - 100) < .01 && Math.abs(tq - 100) < .01;
+      $('#te').textContent = fmt(te, 2); $('#te').className = 'n total ' + (Math.abs(te - 100) < .01 ? 'bon' : 'mauvais');
+      $('#tq').textContent = fmt(tq, 2); $('#tq').className = 'n total ' + (Math.abs(tq - 100) < .01 ? 'bon' : 'mauvais');
+      $('#etat-p').innerHTML = ok ? '✅ Totaux corrects' : '⚠️ Effectif : ' + fmt(te, 2) + ' · Équité : ' + fmt(tq, 2) + ' (100 attendu)';
+      $('#enr-p').disabled = !ok;
+    };
+    $$('[data-pe],[data-pq]').forEach(function (x) { x.oninput = maj; }); maj();
+    var arrondi = function (v) { return Math.round(v * 100) / 100; };
+    var ajuster = function (attr) { // corrige l'arrondi pour que le total fasse exactement 100
+      var xs = $$('[' + attr + ']').filter(function (x) { return Number(x.value) > 0; });
+      if (!xs.length) return;
+      var t = 0; xs.forEach(function (x) { t += Number(x.value); });
+      xs[xs.length - 1].value = arrondi(Number(xs[xs.length - 1].value) + 100 - t);
+    };
+    $('#prop-axes').onclick = function () {
+      var ax = {}; $$('[data-axe]').forEach(function (x) { ax[x.dataset.axe] = Number(x.value) || 0; });
+      [['data-pe', /effectif|les deux/i], ['data-pq', /équité|equite|les deux/i]].forEach(function (s) {
+        var actifs = {}; e.composantes.forEach(function (c) { actifs[c.id] = r.filter(function (i) { return i.composante === c.id && s[1].test(i.type); }); });
+        var tot = 0; e.composantes.forEach(function (c) { if (actifs[c.id].length) tot += ax[c.id]; });
+        r.forEach(function (i) {
+          var l = actifs[i.composante], w = (l.indexOf(i) >= 0 && tot) ? arrondi(100 * ax[i.composante] / tot / l.length) : 0;
+          $('[' + s[0] + '="' + i.id + '"]').value = w;
+        });
+        ajuster(s[0]);
+      });
+      maj();
+    };
+    $('#egal').onclick = function () { ['data-pe', 'data-pq'].forEach(function (a) { $$('[' + a + ']').forEach(function (x) { x.value = arrondi(100 / r.length); }); ajuster(a); }); maj(); };
+    $('#zero').onclick = function () { $$('[data-pe],[data-pq]').forEach(function (x) { x.value = 0; }); maj(); };
+    $('#enr-p').onclick = function () {
+      var poids = r.map(function (i) { return { indicateur: i.id, poids_effectif: Number($('[data-pe="' + i.id + '"]').value) || 0, poids_equite: Number($('[data-pq="' + i.id + '"]').value) || 0 }; });
+      adm('sauverPoids', { poids: poids, valider: $('#valide').checked }, this).then(function (res) {
+        toast(res.calculs ? 'Poids enregistrés : formules générées dans la feuille « Calculs ».' : 'Poids enregistrés.', 'ok');
+        recharger('tableau');
+      });
+    };
+  }
+
+  // ---------------------------------------------------------------- appliquer une simulation
+  A.appliquerSimulation = function (inds, s) {
+    if (!inds.length) return toast('Aucun indicateur sélectionné.', 'erreur');
+    var arr = function (v) { return Math.round(v * 1e6) / 1e6; };
+    var poids = inds.map(function (i) { return { indicateur: i.id, poids_effectif: arr(i.poids_effectif), poids_equite: arr(i.poids_equite) }; });
+    ['poids_effectif', 'poids_equite'].forEach(function (k) { // total exactement 100 après arrondi
+      var t = 0, der = null; poids.forEach(function (p) { t += p[k]; if (p[k] > 0) der = p; });
+      if (der) der[k] = arr(der[k] + 100 - t);
+    });
+    A.confirmer('Appliquer la simulation', '<p>Le Google Sheet va enregistrer :</p><ul class="small"><li><b>' + inds.length + ' indicateurs retenus</b> : ' + esc(inds.map(function (i) { return i.id; }).join(', ')) + '</li>' +
+      '<li>leurs modes de classement' + (s.methode === 'indicateur' ? ' (inchangés)' : '') + ' et leurs poids (effectif et équité, total 100)</li><li>k = ' + esc(s.k) + '</li></ul><p class="small muted">Les poids restent « provisoires » jusqu\'à leur validation dans l\'onglet Poids. La feuille « Calculs » est régénérée.</p>', 'Appliquer').then(function () {
+      var b = $('#sim-appliquer');
+      adm('sauverRetenus', { retenus: inds.map(function (i) { return i.id; }) }, b)
+        .then(function () { return adm('sauverConfig', { config: { k_ecart_type: s.k } }); })
+        .then(function () { return adm('sauverMethodes', { methodes: inds.map(function (i) { return { indicateur: i.id, methode: i.methode, parametre: i.parametre, sens: i.sens }; }) }); })
+        .then(function () { return adm('sauverPoids', { poids: poids, valider: false }); })
+        .then(function () { toast('Simulation appliquée au Google Sheet.', 'ok'); A.chargerEtat().then(function () { A.donnees = null; }); })
+        .catch(function () { });
+    });
+  };
+
+  // ---------------------------------------------------------------- enregistrement
+  A.enregistrerVue('connexion', { titre: 'Connexion', num: '⚙', rendu: vueConnexion, sansConnexion: true });
+  A.enregistrerVue('indicateurs', { titre: 'Indicateurs & données', num: 'A', rendu: vueIndicateurs });
+  A.enregistrerVue('pilotage', { titre: 'Pilotage du vote', num: 'B', rendu: vuePilotage, suivi: function () { if (!document.querySelector('.voile') && !document.activeElement.matches('input,select')) vuePilotage($('#contenu')); } });
+  A.enregistrerVue('retenus', { titre: 'Indicateurs retenus', num: 'C', rendu: vueRetenus });
+  A.vues.methodes.rendu = vueMethodesAdmin; A.vues.methodes.suivi = null;
+  A.vues.poids.rendu = vuePoidsAdmin; A.vues.poids.suivi = null;
+  A.ordreVues = ['connexion', 'indicateurs', 'pilotage', 'vote', 'resultats', 'simulation', 'retenus', 'methodes', 'poids', 'tableau'];
+  A.vues.vote.num = 1; A.vues.resultats.num = 2; A.vues.simulation.num = 3; A.vues.retenus.num = 4; A.vues.methodes.num = 5; A.vues.poids.num = 6; A.vues.tableau.num = 7;
+  A.vues.vote.separateur = true; A.vues.retenus.separateur = true;
+})(App);

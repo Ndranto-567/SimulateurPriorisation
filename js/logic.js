@@ -1,0 +1,616 @@
+/*
+ * logic.js — Logique « serveur » de l'atelier de priorisation PEV.
+ *
+ * Ce fichier est partagé :
+ *   - par le backend Google Apps Script (il est recopié tel quel dans Code.gs) ;
+ *   - par le mode démonstration du navigateur (stockage local).
+ * Il ne dépend d'aucun environnement : toutes les lectures/écritures passent
+ * par un objet « store » (voir SheetStore dans Code.gs et LocalStore dans api.js).
+ *
+ * Interface attendue du store :
+ *   read(table) -> [objets]           write(table, lignes)      append(table, lignes)
+ *   getConfig() -> {cle: valeur}      setConfig({cle: valeur})
+ *   withLock(fn)                      now() -> texte ISO
+ *   adminKey() -> clé admin attendue  (facultatif) genererCalculs(etat), lireCalculs()
+ */
+var Logic = (function () {
+  'use strict';
+
+  var SCHEMA = {
+    Composantes: ['id', 'nom', 'ordre', 'couleur'],
+    Indicateurs: ['id', 'composante', 'libelle', 'type', 'unite', 'sens', 'source', 'actif', 'retenu',
+      'methode', 'parametre', 'poids_effectif', 'poids_equite', 'ordre'],
+    Districts: ['region', 'district', 'code_carte'],
+    Donnees: ['district', 'indicateur', 'valeur', 'periode', 'source'],
+    Votes: ['horodatage', 'id_bulletin', 'tour', 'id_appareil', 'nom', 'composante', 'indicateur', 'nature'],
+    Resultats_figes: ['tour', 'composante', 'indicateur', 'voix', 'rang', 'gagnant', 'horodatage'],
+    Propositions_methodes: ['horodatage', 'id_appareil', 'nom', 'indicateur', 'methode', 'parametre', 'commentaire'],
+    Journal: ['horodatage', 'action', 'detail']
+  };
+
+  var CONFIG_DEFAUT = {
+    titre: 'Atelier de priorisation des indicateurs du PEV',
+    vote_ouvert: 'NON',
+    tour_actif: 1,
+    nb_tours: 3,
+    mode_tirage: 'sans_remise',
+    votes_max_par_appareil: 1,
+    report_abstention: 'OUI',
+    votes_clos: 'NON',
+    k_ecart_type: 1,
+    manquants: 'neutre',
+    valeur_neutre: 50,
+    rafraichissement_s: 8,
+    lien_utilisateur: '',
+    parametres_valides: 'NON',
+    maj: ''
+  };
+
+  var CONFIG_DESCRIPTION = {
+    titre: "Titre affiché dans l'application",
+    vote_ouvert: 'OUI = les participants peuvent voter au tour actif',
+    tour_actif: 'Numéro du tour en cours',
+    nb_tours: 'Nombre de tours prévus',
+    mode_tirage: "sans_remise = l'indicateur gagnant d'un tour est retiré des listes des tours suivants ; avec_remise = tous les indicateurs restent en lice et les voix s'additionnent",
+    votes_max_par_appareil: "Nombre de bulletins acceptés par appareil et par tour",
+    report_abstention: "OUI = une abstention dans une composante donne un choix supplémentaire dans une autre composante",
+    votes_clos: 'OUI = votes définitivement fermés, classement figé',
+    k_ecart_type: 'Priorité 1 si score ≥ moyenne + k × écart-type',
+    manquants: "neutre = une donnée manquante reçoit le score neutre ; renormaliser = l'indicateur manquant est ignoré et les poids restants sont ramenés à 100",
+    valeur_neutre: 'Score attribué à une donnée manquante (mode neutre)',
+    rafraichissement_s: 'Intervalle de rafraîchissement des résultats (secondes)',
+    lien_utilisateur: 'Lien de travail à transmettre aux participants',
+    parametres_valides: 'OUI quand méthodes et poids ont été validés en plénière',
+    maj: 'Horodatage de la dernière modification'
+  };
+
+  var METHODES = {
+    percentile: { nom: 'Rang percentile', param: false },
+    minmax: { nom: 'Normalisation min-max', param: false },
+    zscore: { nom: 'Score z (loi normale)', param: false },
+    seuils: { nom: 'Seuils fixes', param: true },
+    quantiles: { nom: 'Classes de quantiles', param: true }
+  };
+
+  // ---------- utilitaires ----------
+  function err(msg) { var e = new Error(msg); e.utilisateur = true; return e; }
+  function str(v) { return v === null || v === undefined ? '' : String(v).trim(); }
+  function num(v, def) {
+    if (v === '' || v === null || v === undefined) return def;
+    var n = Number(String(v).replace(',', '.'));
+    return isFinite(n) ? n : def;
+  }
+  function oui(v) { return str(v).toUpperCase() === 'OUI'; }
+  function config(store) {
+    var c = store.getConfig() || {};
+    var out = {};
+    for (var k in CONFIG_DEFAUT) out[k] = (c[k] === undefined || c[k] === '') ? CONFIG_DEFAUT[k] : c[k];
+    out.tour_actif = num(out.tour_actif, 1);
+    out.nb_tours = num(out.nb_tours, 3);
+    out.votes_max_par_appareil = num(out.votes_max_par_appareil, 1);
+    out.k_ecart_type = num(out.k_ecart_type, 1);
+    out.valeur_neutre = num(out.valeur_neutre, 50);
+    out.rafraichissement_s = num(out.rafraichissement_s, 8);
+    return out;
+  }
+  function journal(store, action, detail) {
+    try { store.append('Journal', [{ horodatage: store.now(), action: action, detail: detail || '' }]); } catch (e) { /* le journal ne doit jamais bloquer */ }
+  }
+  function indicateurs(store) {
+    return store.read('Indicateurs').map(function (r) {
+      return {
+        id: str(r.id), composante: str(r.composante), libelle: str(r.libelle), type: str(r.type),
+        unite: str(r.unite), sens: str(r.sens) === '-' ? '-' : '+', source: str(r.source),
+        actif: str(r.actif) === '' ? true : oui(r.actif), retenu: oui(r.retenu),
+        methode: METHODES[str(r.methode)] ? str(r.methode) : 'percentile', parametre: str(r.parametre),
+        poids_effectif: num(r.poids_effectif, 0), poids_equite: num(r.poids_equite, 0), ordre: num(r.ordre, 0)
+      };
+    }).filter(function (i) { return i.id; }).sort(function (a, b) { return a.ordre - b.ordre; });
+  }
+  function composantes(store) {
+    return store.read('Composantes').map(function (r) {
+      return { id: str(r.id), nom: str(r.nom), ordre: num(r.ordre, 0), couleur: str(r.couleur) };
+    }).filter(function (c) { return c.id; }).sort(function (a, b) { return a.ordre - b.ordre; });
+  }
+  function verifierAdmin(store, req) {
+    var attendu = store.adminKey();
+    if (!attendu) throw err("Aucune clé administrateur n'est définie dans le script (propriété ADMIN_KEY).");
+    if (str(req.cle) !== String(attendu)) throw err('Clé administrateur incorrecte.');
+  }
+
+  // ---------- résultats des votes ----------
+  function compterTour(votes, tour) {
+    var voix = {}, abst = {}, bulletins = {}, participants = {};
+    votes.forEach(function (v) {
+      if (num(v.tour, 0) !== tour) return;
+      bulletins[str(v.id_bulletin)] = true;
+      participants[str(v.id_appareil) + '|' + str(v.nom)] = true;
+      if (str(v.nature) === 'abstention') { abst[str(v.composante)] = (abst[str(v.composante)] || 0) + 1; return; }
+      var id = str(v.indicateur);
+      if (id) voix[id] = (voix[id] || 0) + 1;
+    });
+    return { voix: voix, abstentions: abst, nb_bulletins: Object.keys(bulletins).length, nb_participants: Object.keys(participants).length };
+  }
+
+  // Classement d'une liste d'indicateurs selon un dictionnaire de voix (rang « olympique » : ex aequo = même rang)
+  function classer(liste, voix) {
+    var l = liste.map(function (i) { return { indicateur: i.id, voix: voix[i.id] || 0 }; });
+    l.sort(function (a, b) { return b.voix - a.voix || a.indicateur.localeCompare(b.indicateur); });
+    var rang = 0, prec = null;
+    l.forEach(function (x, k) { if (x.voix !== prec) { rang = k + 1; prec = x.voix; } x.rang = rang; });
+    return l;
+  }
+
+  function resultats(store, cfg, inds, comps) {
+    var votes = store.read('Votes');
+    var figes = store.read('Resultats_figes');
+    var actifs = inds.filter(function (i) { return i.actif; });
+    var toursFiges = {};
+    figes.forEach(function (f) { toursFiges[num(f.tour, 0)] = true; });
+    var listeToursFiges = Object.keys(toursFiges).map(Number).sort(function (a, b) { return a - b; });
+
+    // gagnants des tours figés
+    var gagnants = {}; // id -> tour
+    figes.forEach(function (f) { if (oui(f.gagnant) && !gagnants[str(f.indicateur)]) gagnants[str(f.indicateur)] = num(f.tour, 0); });
+
+    // exclus du tour actif (sans remise : gagnants des tours précédents)
+    var exclus = {};
+    if (cfg.mode_tirage === 'sans_remise') {
+      for (var id in gagnants) if (gagnants[id] < cfg.tour_actif) exclus[id] = gagnants[id];
+    }
+
+    var tour = compterTour(votes, cfg.tour_actif);
+    var cumul = {};
+    votes.forEach(function (v) { if (str(v.nature) !== 'abstention' && str(v.indicateur)) cumul[str(v.indicateur)] = (cumul[str(v.indicateur)] || 0) + 1; });
+
+    var parComp = comps.map(function (c) {
+      var liste = actifs.filter(function (i) { return i.composante === c.id; });
+      var enLice = liste.filter(function (i) { return !exclus[i.id]; });
+      var live = classer(enLice, tour.voix);
+      // classement final de la composante
+      var final;
+      if (cfg.mode_tirage === 'sans_remise') {
+        var tires = liste.filter(function (i) { return gagnants[i.id]; })
+          .sort(function (a, b) { return gagnants[a.id] - gagnants[b.id] || (cumul[b.id] || 0) - (cumul[a.id] || 0); });
+        var reste = classer(liste.filter(function (i) { return !gagnants[i.id]; }), cumul);
+        final = [];
+        var r = 0, precTour = null;
+        tires.forEach(function (i, k) {
+          if (gagnants[i.id] !== precTour) { r = k + 1; precTour = gagnants[i.id]; }
+          final.push({ indicateur: i.id, voix: cumul[i.id] || 0, rang: r, tour_gagne: gagnants[i.id] });
+        });
+        var base = tires.length;
+        reste.forEach(function (x) { final.push({ indicateur: x.indicateur, voix: x.voix, rang: base + x.rang, tour_gagne: null }); });
+      } else {
+        final = classer(liste, cumul).map(function (x) { x.tour_gagne = gagnants[x.indicateur] || null; return x; });
+      }
+      return {
+        composante: c.id, live: live, final: final,
+        abstentions: tour.abstentions[c.id] || 0,
+        exclus: liste.filter(function (i) { return exclus[i.id]; }).map(function (i) { return { indicateur: i.id, tour: exclus[i.id] }; })
+      };
+    });
+
+    var figesParTour = {};
+    figes.forEach(function (f) {
+      var t = num(f.tour, 0);
+      (figesParTour[t] = figesParTour[t] || []).push({ composante: str(f.composante), indicateur: str(f.indicateur), voix: num(f.voix, 0), rang: num(f.rang, 0), gagnant: oui(f.gagnant) });
+    });
+    return {
+      tour_actif: cfg.tour_actif, vote_ouvert: oui(cfg.vote_ouvert), votes_clos: oui(cfg.votes_clos),
+      nb_bulletins: tour.nb_bulletins, nb_participants: tour.nb_participants,
+      composantes: parComp, tours_figes: listeToursFiges, figes: figesParTour
+    };
+  }
+
+  // ---------- actions publiques ----------
+  function etat(store, req) {
+    var cfg = config(store);
+    var inds = indicateurs(store), comps = composantes(store);
+    var res = resultats(store, cfg, inds, comps);
+    var out = {
+      config: cfg, composantes: comps, indicateurs: inds, resultats: res,
+      methodes: METHODES, initialise: comps.length > 0
+    };
+    if (req && req.id_appareil) {
+      var n = {};
+      store.read('Votes').forEach(function (v) {
+        if (str(v.id_appareil) === str(req.id_appareil) && num(v.tour, 0) === cfg.tour_actif) n[str(v.id_bulletin)] = true;
+      });
+      out.appareil = { bulletins_tour: Object.keys(n).length, restant: Math.max(0, cfg.votes_max_par_appareil - Object.keys(n).length) };
+    }
+    return out;
+  }
+
+  /* req.bulletin = { composantes: { <id>: { abstention: bool, choix: [ids] } } } */
+  function voter(store, req) {
+    var nom = str(req.nom), app = str(req.id_appareil);
+    if (!nom) throw err('Le nom du participant est obligatoire.');
+    if (!app) throw err("Identifiant d'appareil manquant.");
+    return store.withLock(function () {
+      var cfg = config(store);
+      if (oui(cfg.votes_clos)) throw err('Les votes sont clos.');
+      if (!oui(cfg.vote_ouvert)) throw err("Le vote n'est pas ouvert.");
+      if (num(req.tour, -1) !== cfg.tour_actif) throw err('Le tour a changé (tour actif : ' + cfg.tour_actif + '). Rechargez la fiche.');
+      var inds = indicateurs(store), comps = composantes(store);
+      var res = resultats(store, cfg, inds, comps);
+      var exclus = {};
+      res.composantes.forEach(function (c) { c.exclus.forEach(function (x) { exclus[x.indicateur] = true; }); });
+      var parId = {};
+      inds.forEach(function (i) { parId[i.id] = i; });
+
+      var deja = {};
+      store.read('Votes').forEach(function (v) {
+        if (str(v.id_appareil) === app && num(v.tour, 0) === cfg.tour_actif) deja[str(v.id_bulletin)] = true;
+      });
+      if (Object.keys(deja).length >= cfg.votes_max_par_appareil) {
+        throw err('Nombre maximal de bulletins atteint pour cet appareil au tour ' + cfg.tour_actif + ' (' + cfg.votes_max_par_appareil + ').');
+      }
+
+      var b = (req.bulletin && req.bulletin.composantes) || {};
+      var nbAbst = 0, nbSupp = 0, vus = {}, lignes = [];
+      var idB = 'B' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36);
+      var h = store.now();
+      comps.forEach(function (c) {
+        var e = b[c.id] || { abstention: false, choix: [] };
+        var choix = (e.choix || []).map(str).filter(Boolean);
+        if (e.abstention) {
+          if (choix.length) throw err('Composante « ' + c.nom + ' » : abstention et choix sont incompatibles.');
+          nbAbst++;
+          lignes.push({ horodatage: h, id_bulletin: idB, tour: cfg.tour_actif, id_appareil: app, nom: nom, composante: c.id, indicateur: '', nature: 'abstention' });
+          return;
+        }
+        if (!choix.length) throw err('Composante « ' + c.nom + ' » : choisissez un indicateur ou abstenez-vous.');
+        choix.forEach(function (id, k) {
+          var i = parId[id];
+          if (!i || !i.actif) throw err('Indicateur inconnu ou inactif : ' + id);
+          if (i.composante !== c.id) throw err("L'indicateur " + id + " n'appartient pas à la composante « " + c.nom + ' ».');
+          if (exclus[id]) throw err("L'indicateur " + id + ' a déjà été retenu à un tour précédent (tirage sans remise).');
+          if (vus[id]) throw err("L'indicateur " + id + ' est choisi deux fois.');
+          vus[id] = true;
+          if (k > 0) nbSupp++;
+          lignes.push({ horodatage: h, id_bulletin: idB, tour: cfg.tour_actif, id_appareil: app, nom: nom, composante: c.id, indicateur: id, nature: k === 0 ? 'choix' : 'report' });
+        });
+      });
+      if (nbSupp > 0 && !oui(cfg.report_abstention)) throw err("Le report d'abstention n'est pas autorisé : un seul indicateur par composante.");
+      if (nbSupp > nbAbst) throw err('Trop de choix supplémentaires : ' + nbSupp + ' pour ' + nbAbst + ' abstention(s).');
+      store.append('Votes', lignes);
+      return { ok: true, id_bulletin: idB, restant: cfg.votes_max_par_appareil - Object.keys(deja).length - 1 };
+    });
+  }
+
+  function proposerMethode(store, req) {
+    var nom = str(req.nom);
+    if (!nom) throw err('Le nom du participant est obligatoire.');
+    var props = (req.propositions || []).filter(function (p) { return METHODES[str(p.methode)]; });
+    if (!props.length) throw err('Aucune proposition valide.');
+    var h = store.now();
+    store.append('Propositions_methodes', props.map(function (p) {
+      return { horodatage: h, id_appareil: str(req.id_appareil), nom: nom, indicateur: str(p.indicateur), methode: str(p.methode), parametre: str(p.parametre), commentaire: str(p.commentaire) };
+    }));
+    return { ok: true, nb: props.length };
+  }
+
+  function propositions(store) {
+    var t = {};
+    store.read('Propositions_methodes').forEach(function (p) {
+      var k = str(p.indicateur);
+      t[k] = t[k] || {};
+      var m = str(p.methode) + (str(p.parametre) ? ' (' + str(p.parametre) + ')' : '');
+      t[k][m] = (t[k][m] || 0) + 1;
+    });
+    return t;
+  }
+
+  function donnees(store, req) {
+    var cfg = config(store);
+    var inds = indicateurs(store);
+    var filtre = req && req.tous ? null : {};
+    if (filtre) inds.forEach(function (i) { if (i.retenu) filtre[i.id] = true; });
+    var vals = store.read('Donnees').filter(function (d) { return !filtre || filtre[str(d.indicateur)]; })
+      .map(function (d) { var v = num(d.valeur, null); return [str(d.district), str(d.indicateur), v]; });
+    var out = {
+      config: cfg, indicateurs: inds, composantes: composantes(store),
+      districts: store.read('Districts').map(function (d) { return { region: str(d.region), district: str(d.district), code_carte: str(d.code_carte) }; }),
+      valeurs: vals, propositions: propositions(store)
+    };
+    if (store.lireCalculs) { try { out.calculs_sheet = store.lireCalculs(); } catch (e) { out.calculs_sheet = null; } }
+    return out;
+  }
+
+  // ---------- actions administrateur ----------
+  function initialiser(store, req) {
+    verifierAdmin(store, req);
+    return store.withLock(function () {
+      if (store.preparer) store.preparer(SCHEMA, CONFIG_DESCRIPTION);
+      var cfg = store.getConfig() || {};
+      var manque = {};
+      for (var k in CONFIG_DEFAUT) if (cfg[k] === undefined || cfg[k] === '') manque[k] = CONFIG_DEFAUT[k];
+      if (Object.keys(manque).length) store.setConfig(manque);
+      var s = req.seed;
+      if (s && (req.remplacer || store.read('Indicateurs').length === 0)) {
+        var comps = [], vus = {};
+        var couleurs = ['#1b6ca8', '#b5541c', '#2f7d4f', '#7a4fa0', '#a8326e', '#5b6b2f'];
+        s.indicateurs.forEach(function (i) {
+          if (!vus[i.composante]) { vus[i.composante] = true; comps.push({ id: i.composante, nom: i.composante, ordre: comps.length + 1, couleur: couleurs[comps.length % couleurs.length] }); }
+        });
+        store.write('Composantes', comps);
+        store.write('Indicateurs', s.indicateurs.map(function (i, k) {
+          return { id: i.id, composante: i.composante, libelle: i.libelle, type: i.type, unite: i.unite, sens: i.sens || '+', source: i.source,
+            actif: 'OUI', retenu: 'NON', methode: 'percentile', parametre: '', poids_effectif: 0, poids_equite: 0, ordre: k + 1 };
+        }));
+        store.write('Districts', s.districts.map(function (d) { return { region: d.region, district: d.district, code_carte: d.district }; }));
+        store.write('Donnees', s.valeurs.map(function (v) {
+          return { district: v[0], indicateur: v[1], valeur: v[2] === null ? '' : v[2], periode: '', source: s.source || '' };
+        }));
+        journal(store, 'initialiser', 'Données de départ chargées (' + s.indicateurs.length + ' indicateurs, ' + s.districts.length + ' districts)');
+      } else {
+        journal(store, 'initialiser', 'Structure vérifiée');
+      }
+      return { ok: true };
+    });
+  }
+
+  function verifier(store, req) { verifierAdmin(store, req); return { ok: true }; }
+
+  var CLES_MODIFIABLES = ['titre', 'nb_tours', 'mode_tirage', 'votes_max_par_appareil', 'report_abstention', 'k_ecart_type',
+    'manquants', 'valeur_neutre', 'rafraichissement_s', 'lien_utilisateur'];
+
+  function sauverConfig(store, req) {
+    verifierAdmin(store, req);
+    var c = req.config || {}, maj = {};
+    CLES_MODIFIABLES.forEach(function (k) { if (c[k] !== undefined) maj[k] = c[k]; });
+    if (maj.mode_tirage && ['sans_remise', 'avec_remise'].indexOf(maj.mode_tirage) < 0) throw err('Mode de tirage invalide.');
+    if (maj.nb_tours !== undefined && !(num(maj.nb_tours, 0) >= 1)) throw err('Le nombre de tours doit être ≥ 1.');
+    if (maj.votes_max_par_appareil !== undefined && !(num(maj.votes_max_par_appareil, 0) >= 1)) throw err('Le nombre de votes par appareil doit être ≥ 1.');
+    if (maj.manquants && ['neutre', 'renormaliser'].indexOf(maj.manquants) < 0) throw err('Traitement des données manquantes invalide.');
+    var cfg = config(store);
+    if (Number(cfg.tour_actif) > 1 || store.read('Votes').length) {
+      if (maj.mode_tirage && maj.mode_tirage !== cfg.mode_tirage) throw err('Le mode de tirage ne peut plus être changé : des votes existent. Réinitialisez les votes d\'abord.');
+    }
+    maj.maj = store.now();
+    store.setConfig(maj);
+    journal(store, 'config', JSON.stringify(maj));
+    var calc = null;
+    if (indicateurs(store).some(function (i) { return i.retenu; })) calc = regenerer(store);
+    return { ok: true, calculs: calc };
+  }
+
+  function sauverIndicateurs(store, req) {
+    verifierAdmin(store, req);
+    var liste = req.indicateurs || [], comps = req.composantes;
+    var ids = {};
+    liste.forEach(function (i) {
+      if (!str(i.id) || !str(i.libelle) || !str(i.composante)) throw err('Chaque indicateur doit avoir un code, un libellé et une composante.');
+      if (ids[str(i.id)]) throw err('Code en double : ' + i.id);
+      ids[str(i.id)] = true;
+    });
+    return store.withLock(function () {
+      if (comps) {
+        store.write('Composantes', comps.map(function (c, k) { return { id: str(c.id), nom: str(c.nom) || str(c.id), ordre: k + 1, couleur: str(c.couleur) }; }));
+      }
+      var existants = {};
+      indicateurs(store).forEach(function (i) { existants[i.id] = i; });
+      store.write('Indicateurs', liste.map(function (i, k) {
+        var e = existants[str(i.id)] || {};
+        function v(n, d) { return i[n] !== undefined ? i[n] : (e[n] !== undefined ? e[n] : d); }
+        return {
+          id: str(i.id), composante: str(i.composante), libelle: str(i.libelle), type: str(v('type', '')), unite: str(v('unite', '')),
+          sens: v('sens', '+') === '-' ? '-' : '+', source: str(v('source', '')), actif: v('actif', true) ? 'OUI' : 'NON',
+          retenu: v('retenu', false) ? 'OUI' : 'NON', methode: v('methode', 'percentile'), parametre: str(v('parametre', '')),
+          poids_effectif: num(v('poids_effectif', 0), 0), poids_equite: num(v('poids_equite', 0), 0), ordre: k + 1
+        };
+      }));
+      journal(store, 'indicateurs', liste.length + ' indicateurs enregistrés');
+      return { ok: true };
+    });
+  }
+
+  /* req.valeurs = [[district, indicateur, valeur], ...] ; req.remplacer_indicateurs = [ids] à remplacer entièrement */
+  function importerDonnees(store, req) {
+    verifierAdmin(store, req);
+    var vals = req.valeurs || [];
+    return store.withLock(function () {
+      var districts = {};
+      store.read('Districts').forEach(function (d) { districts[str(d.district)] = true; });
+      var inconnus = {};
+      if (req.districts) {
+        // ajout éventuel de districts
+        var exist = store.read('Districts');
+        req.districts.forEach(function (d) {
+          if (!districts[str(d.district)]) { exist.push({ region: str(d.region), district: str(d.district), code_carte: str(d.code_carte || d.district) }); districts[str(d.district)] = true; }
+        });
+        store.write('Districts', exist);
+      }
+      vals.forEach(function (v) { if (!districts[str(v[0])]) inconnus[str(v[0])] = true; });
+      if (Object.keys(inconnus).length) throw err('Districts inconnus : ' + Object.keys(inconnus).slice(0, 10).join(', ') + (Object.keys(inconnus).length > 10 ? '…' : '') + '. Vérifiez l\'orthographe ou ajoutez-les.');
+      var cible = {};
+      vals.forEach(function (v) { cible[str(v[1])] = true; });
+      (req.remplacer_indicateurs || []).forEach(function (id) { cible[str(id)] = true; });
+      var garde = store.read('Donnees').filter(function (d) { return !cible[str(d.indicateur)]; });
+      var src = str(req.source), per = str(req.periode);
+      vals.forEach(function (v) {
+        var x = v[2];
+        garde.push({ district: str(v[0]), indicateur: str(v[1]), valeur: (x === null || x === undefined || x === '') ? '' : num(x, ''), periode: per, source: src });
+      });
+      store.write('Donnees', garde);
+      journal(store, 'donnees', vals.length + ' valeurs importées pour ' + Object.keys(cible).join(', '));
+      return { ok: true, nb: vals.length };
+    });
+  }
+
+  function piloterVote(store, req) {
+    verifierAdmin(store, req);
+    return store.withLock(function () {
+      var cfg = config(store);
+      var op = str(req.operation);
+      var maj = {};
+      if (op === 'ouvrir') {
+        if (oui(cfg.votes_clos)) throw err('Les votes sont clos. Rouvrez-les d\'abord.');
+        var figeT = store.read('Resultats_figes').some(function (f) { return num(f.tour, 0) === cfg.tour_actif; });
+        if (figeT) throw err('Le tour ' + cfg.tour_actif + ' est déjà figé. Passez au tour suivant.');
+        maj.vote_ouvert = 'OUI';
+      } else if (op === 'suspendre') {
+        maj.vote_ouvert = 'NON';
+      } else if (op === 'fermer_tour') {
+        figerTour(store, cfg);
+        maj.vote_ouvert = 'NON';
+      } else if (op === 'tour_suivant') {
+        var fige = store.read('Resultats_figes').some(function (f) { return num(f.tour, 0) === cfg.tour_actif; });
+        if (!fige) throw err('Fermez d\'abord le tour ' + cfg.tour_actif + '.');
+        if (cfg.tour_actif >= cfg.nb_tours) throw err('Dernier tour atteint (' + cfg.nb_tours + '). Augmentez le nombre de tours ou clôturez les votes.');
+        maj.tour_actif = cfg.tour_actif + 1;
+        maj.vote_ouvert = req.ouvrir ? 'OUI' : 'NON';
+      } else if (op === 'clore') {
+        var figeC = store.read('Resultats_figes').some(function (f) { return num(f.tour, 0) === cfg.tour_actif; });
+        if (!figeC && store.read('Votes').some(function (v) { return num(v.tour, 0) === cfg.tour_actif; })) figerTour(store, cfg);
+        maj.vote_ouvert = 'NON';
+        maj.votes_clos = 'OUI';
+      } else if (op === 'rouvrir') {
+        maj.votes_clos = 'NON';
+      } else if (op === 'reinitialiser') {
+        if (str(req.confirmation) !== 'REINITIALISER') throw err('Confirmation manquante.');
+        store.write('Votes', []);
+        store.write('Resultats_figes', []);
+        maj.tour_actif = 1; maj.vote_ouvert = 'NON'; maj.votes_clos = 'NON';
+      } else {
+        throw err('Opération inconnue : ' + op);
+      }
+      maj.maj = store.now();
+      store.setConfig(maj);
+      journal(store, 'vote:' + op, JSON.stringify(maj));
+      return { ok: true };
+    });
+  }
+
+  function figerTour(store, cfg) {
+    var inds = indicateurs(store), comps = composantes(store);
+    var res = resultats(store, cfg, inds, comps);
+    var h = store.now();
+    var lignes = [];
+    res.composantes.forEach(function (c) {
+      var max = c.live.length ? c.live[0].voix : 0;
+      c.live.forEach(function (x) {
+        lignes.push({ tour: cfg.tour_actif, composante: c.composante, indicateur: x.indicateur, voix: x.voix, rang: x.rang,
+          gagnant: (max > 0 && x.voix === max) ? 'OUI' : 'NON', horodatage: h });
+      });
+    });
+    var autres = store.read('Resultats_figes').filter(function (f) { return num(f.tour, 0) !== cfg.tour_actif; });
+    store.write('Resultats_figes', autres.concat(lignes));
+  }
+
+  function sauverRetenus(store, req) {
+    verifierAdmin(store, req);
+    var ids = {};
+    (req.retenus || []).forEach(function (id) { ids[str(id)] = true; });
+    return store.withLock(function () {
+      var rows = store.read('Indicateurs').map(function (r) { r.retenu = ids[str(r.id)] ? 'OUI' : 'NON'; return r; });
+      store.write('Indicateurs', rows);
+      journal(store, 'retenus', Object.keys(ids).join(', '));
+      return { ok: true };
+    });
+  }
+
+  function verifierParametre(methode, p) {
+    if (methode === 'seuils') {
+      var s = String(p || '').split(/[;|]/).map(function (x) { return Number(String(x).trim().replace(',', '.')); });
+      if (!s.length || s.some(function (x) { return !isFinite(x); })) throw err('Seuils invalides : « ' + p + ' » (exemple : 50;80).');
+      for (var k = 1; k < s.length; k++) if (s[k] <= s[k - 1]) throw err('Les seuils doivent être croissants : « ' + p + ' ».');
+    }
+    if (methode === 'quantiles') {
+      var q = Number(p);
+      if (!(q >= 2 && q <= 10 && Math.round(q) === q)) throw err('Nombre de classes de quantiles invalide : « ' + p + ' » (entier de 2 à 10).');
+    }
+  }
+
+  function sauverMethodes(store, req) {
+    verifierAdmin(store, req);
+    var m = {};
+    (req.methodes || []).forEach(function (x) {
+      if (!METHODES[str(x.methode)]) throw err('Méthode inconnue : ' + x.methode);
+      verifierParametre(str(x.methode), str(x.parametre));
+      m[str(x.indicateur)] = x;
+    });
+    return store.withLock(function () {
+      var rows = store.read('Indicateurs').map(function (r) {
+        var x = m[str(r.id)];
+        if (x) { r.methode = str(x.methode); r.parametre = str(x.parametre); if (x.sens) r.sens = x.sens === '-' ? '-' : '+'; }
+        return r;
+      });
+      store.write('Indicateurs', rows);
+      journal(store, 'methodes', JSON.stringify(req.methodes));
+      var calc = regenerer(store);
+      return { ok: true, calculs: calc };
+    });
+  }
+
+  function sauverPoids(store, req) {
+    verifierAdmin(store, req);
+    var p = {}, te = 0, tq = 0;
+    (req.poids || []).forEach(function (x) {
+      var e = num(x.poids_effectif, NaN), q = num(x.poids_equite, NaN);
+      if (!(e >= 0) || !(q >= 0)) throw err('Poids invalide pour ' + x.indicateur + ' (nombre ≥ 0 attendu).');
+      p[str(x.indicateur)] = { e: e, q: q }; te += e; tq += q;
+    });
+    if (Math.abs(te - 100) > 0.01) throw err('Le total des poids « orienté effectif » vaut ' + Math.round(te * 100) / 100 + ' au lieu de 100.');
+    if (Math.abs(tq - 100) > 0.01) throw err('Le total des poids « orienté équité » vaut ' + Math.round(tq * 100) / 100 + ' au lieu de 100.');
+    return store.withLock(function () {
+      var rows = store.read('Indicateurs').map(function (r) {
+        var x = p[str(r.id)];
+        if (x) { r.poids_effectif = x.e; r.poids_equite = x.q; } else if (oui(r.retenu)) { r.poids_effectif = 0; r.poids_equite = 0; }
+        return r;
+      });
+      store.write('Indicateurs', rows);
+      store.setConfig({ parametres_valides: req.valider ? 'OUI' : 'NON', maj: store.now() });
+      journal(store, 'poids', JSON.stringify(req.poids));
+      var calc = regenerer(store);
+      return { ok: true, calculs: calc };
+    });
+  }
+
+  function regenerer(store) {
+    if (!store.genererCalculs) return null;
+    var cfg = config(store);
+    var inds = indicateurs(store).filter(function (i) { return i.retenu; });
+    var districts = store.read('Districts').map(function (d) { return { region: str(d.region), district: str(d.district) }; });
+    return store.genererCalculs({ config: cfg, indicateurs: inds, districts: districts });
+  }
+
+  function genererFormules(store, req) {
+    verifierAdmin(store, req);
+    return { ok: true, calculs: regenerer(store) };
+  }
+
+  function listeVotes(store, req) {
+    verifierAdmin(store, req);
+    return { votes: store.read('Votes'), propositions: store.read('Propositions_methodes'), journal: store.read('Journal').slice(-200) };
+  }
+
+  var ACTIONS = {
+    etat: etat, voter: voter, proposerMethode: proposerMethode, donnees: donnees,
+    verifier: verifier, initialiser: initialiser, sauverConfig: sauverConfig, sauverIndicateurs: sauverIndicateurs,
+    importerDonnees: importerDonnees, piloterVote: piloterVote, sauverRetenus: sauverRetenus,
+    sauverMethodes: sauverMethodes, sauverPoids: sauverPoids, genererFormules: genererFormules, listeVotes: listeVotes
+  };
+  var PUBLIQUES = { etat: 1, voter: 1, proposerMethode: 1, donnees: 1 };
+
+  function traiter(store, req) {
+    req = req || {};
+    var f = ACTIONS[req.action];
+    try {
+      if (!f) throw err('Action inconnue : ' + req.action);
+      var r = f(store, req);
+      r = r || {};
+      r.ok = r.ok !== false;
+      return r;
+    } catch (e) {
+      return { ok: false, erreur: e.utilisateur ? e.message : ('Erreur interne : ' + (e && e.message ? e.message : e)) };
+    }
+  }
+
+  return {
+    SCHEMA: SCHEMA, CONFIG_DEFAUT: CONFIG_DEFAUT, CONFIG_DESCRIPTION: CONFIG_DESCRIPTION, METHODES: METHODES,
+    PUBLIQUES: PUBLIQUES, traiter: traiter, config: config
+  };
+})();
+if (typeof module !== 'undefined') module.exports = Logic;
