@@ -12,7 +12,7 @@ var App = (function () {
     fiche: null, timer: null, sigEtat: '', sigDonnees: '', geo: null
   };
   A.estAdmin = A.mode === 'admin';
-  var VERSION_UI = '1.3.3';
+  var VERSION_UI = '1.3.4';
   A.versionUI = VERSION_UI;
 
   // ------------------------------------------------------------------ utilitaires
@@ -563,7 +563,7 @@ var App = (function () {
           (ex.length ? '<br>Exemples : ' + ex.map(esc).join(' ; ') : '') +
           (A.estAdmin ? (function (g) {
             return '<details style="margin-top:6px"><summary>Diagnostic (à copier pour le support)</summary><pre class="small" style="white-space:pre-wrap;user-select:all">' +
-              esc('Page : ' + VERSION_UI + '\nCode.gs version : ' + (g.version || A.versionBackend || 'ancienne (≤ 1.3.1) : Code.gs pas redéployé') + '\nParamètres régionaux du classeur : ' + (g.locale || '?') +
+              esc('Page : ' + VERSION_UI + '\nCode.gs version : ' + (g.version || A.versionBackend || 'ancienne (≤ 1.3.1) : Code.gs pas redéployé') + '\nParamètres régionaux du classeur : ' + (g.locale || '?') + '\nSyntaxe des formules : ' + ({ anglais: 'anglaise (« , »)', regional: 'régionale (« ; »)', echec: 'ÉCHEC des deux syntaxes' }[g.syntaxe] || 'non déterminée (régénérez)') +
                 '\n' + (g.cellule || '') + ' affiche : ' + (g.affiche_effectif || '') + '\nFormule : ' + (g.formule_effectif || '') +
                 '\nScore du 1er indicateur affiche : ' + (g.affiche_score_indicateur || '') + '\nValeur brute C5 affiche : ' + (g.affiche_brut || '') +
                 '\nFormule C5 : ' + (g.formule_brut || '') + (g.erreur ? '\nErreur : ' + g.erreur : '')) + '</pre></details>';
@@ -637,7 +637,7 @@ var App = (function () {
       z.innerHTML = meilleursParScenario(res, d);
       $$('[data-voir]', z).forEach(function (b) { b.onclick = function () { A.tb.scenario = b.dataset.voir; A.tb.tri = 'rang'; A.tb.sens = 1; rendreTableau(m, sim); }; });
     };
-    if ($('#regen')) $('#regen').onclick = function () { appel('genererFormules', { cle: A.cleAdmin ? A.cleAdmin() : '' }, this).then(function () { toast('Feuille « Calculs » régénérée.', 'ok'); A.donnees = null; vueTableau(m); }).catch(function () { }); };
+    if ($('#regen')) $('#regen').onclick = function () { appel('genererFormules', { cle: A.cleAdmin ? A.cleAdmin() : '' }, this).then(function (r) { var sx = r && r.calculs && r.calculs.syntaxe; toast(sx === 'echec' ? 'Feuille « Calculs » régénérée, mais Google refuse encore les formules : copiez le bloc Diagnostic.' : 'Feuille « Calculs » régénérée' + (sx === 'regional' ? ' (formules écrites en syntaxe française « ; »).' : '.'), sx === 'echec' ? 'erreur' : 'ok'); A.donnees = null; vueTableau(m); }).catch(function () { }); };
     if (A.geo) brancherCarte(parNom, k);
   }
 
