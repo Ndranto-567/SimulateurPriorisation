@@ -37,16 +37,16 @@
         '<div class="bandeau alerte"><span class="ico">⏳</span><div>Classeur vide : créez les feuilles et chargez les données de départ.</div></div>') +
         '<p class="small">Les <b>données de départ</b> sont celles du classeur <i>Donnees_Gavi_6.0_complet1.xlsx</i> (feuille « Indicateurs scénarios », 15/12/2026) : 20 indicateurs répartis en 4 composantes (Vaccination, Surveillance, Logistique, Qualité des données) et leurs valeurs pour 115 districts (11 valeurs manquantes, laissées vides).</p>' +
         '<div class="actions"><button class="btn" id="init-vide">Créer / vérifier les feuilles</button><button class="btn primaire" id="init-seed">' + (A.etat.initialise ? 'Remplacer par les données de départ…' : 'Créer les feuilles et charger les données de départ') + '</button></div></div>';
-      h += '<div class="carte"><h2>Lien de travail des participants</h2>' +
+      h += '<div class="carte"><h2>Lien et code QR des participants (téléphones, tablettes)</h2>' +
         '<label class="champ"><span>Adresse publique de la page participants (index.html hébergée, ex. GitHub Pages)</span><input type="url" id="pub" value="' + esc(public_) + '" placeholder="https://…/index.html"></label>' +
         '<div id="lien-zone"></div></div>';
       var urlC = Api.urlConfig(), ok_ = urlC && urlC === url;
-      h += '<div class="carte"><h2>Connexion automatique des participants (sans lien ni QR)</h2>' +
+      h += '<div class="carte"><h2>Connexion automatique des participants sur ordinateur (config.js)</h2>' +
         '<p class="small">Une page web ne peut pas « trouver » seule le Google Sheet : elle doit connaître l\'adresse de la Web App. Pour que les participants sur ordinateur soient connectés en ouvrant simplement la page, cette adresse est publiée avec le site dans un petit fichier <code>config.js</code>.</p>' +
         '<ol class="small"><li>Cliquez sur « Télécharger config.js » (il contient l\'URL de la connexion actuelle).</li><li>Sur GitHub, déposez-le à la racine du site (à côté de <code>index.html</code>), en remplaçant l\'ancien.</li><li>Attendez 1 à 2 minutes la mise à jour de GitHub Pages. Les participants ouvrent ensuite simplement la page.</li></ol>' +
         '<div class="bandeau ' + (ok_ ? 'ok' : 'alerte') + ' small"><span class="ico">' + (ok_ ? '✅' : 'ℹ️') + '</span><div>' + (ok_ ? 'Le config.js de ce site contient déjà cette adresse.' : urlC ? 'Le config.js de ce site contient une <b>autre</b> adresse : ' + esc(urlC) + '.' : 'Le config.js de ce site ne contient pas encore d\'adresse.') + '</div></div>' +
         '<div class="actions"><button class="btn primaire" id="dl-config"' + (url === 'demo' ? ' disabled' : '') + '>⬇ Télécharger config.js</button></div>' +
-        '<p class="small muted">Le lien avec « ?api=… » et le code QR restent valables (ils sont prioritaires). L\'URL de la Web App ne change pas quand vous redéployez une « Nouvelle version » : config.js n\'est à refaire que si vous créez un nouveau déploiement.</p></div>';
+        '<p class="small muted">Le code QR ci-dessus reste le moyen le plus simple pour les téléphones et tablettes ; une fois config.js en place, il devient plus court. Un lien avec « ?api=… » reste prioritaire sur config.js. L\'URL de la Web App ne change pas quand vous redéployez une « Nouvelle version » : config.js n\'est à refaire que si vous créez un nouveau déploiement.</p></div>';
     }
     m.innerHTML = h;
     $('#tester').onclick = function () {
@@ -87,11 +87,22 @@
         var z = $('#lien-zone');
         if (Api.estDemo()) { z.innerHTML = '<div class="bandeau info small"><span class="ico">ℹ️</span><div>En mode démonstration, ouvrez <a href="index.html" target="_blank">index.html</a> dans un autre onglet de ce navigateur pour voter.</div></div>'; return; }
         if (!/^https:\/\//.test(p)) { z.innerHTML = '<p class="small muted">Saisissez l\'adresse https de la page participants pour générer le lien et le code QR.</p>'; return; }
-        var lien = p + (p.indexOf('?') >= 0 ? '&' : '?') + 'api=' + encodeURIComponent(Api.url()) + (A.etat && A.etat.config.code_atelier_actif && Api.code() ? '&code=' + encodeURIComponent(Api.code()) : '');
-        var qr = '';
-        try { var q = qrcode(0, 'M'); q.addData(lien); q.make(); qr = '<div class="qr"><img alt="Code QR du lien" src="' + q.createDataURL(6, 2) + '"></div>'; } catch (e) { qr = '<p class="small muted">Code QR indisponible (lien trop long).</p>'; }
-        z.innerHTML = '<p class="small">Lien à transmettre aux participants (il ne contient pas la clé administrateur) :</p><code class="lien">' + esc(lien) + '</code>' +
-          '<div class="actions" style="margin:10px 0"><button class="btn" id="copier">📋 Copier</button><a class="btn" href="' + esc(lien) + '" target="_blank" rel="noopener">Ouvrir</a><button class="btn" id="enr-lien">Enregistrer dans le Google Sheet</button></div>' + qr;
+        var court = Api.urlConfig() && Api.urlConfig() === Api.url();
+        var codeQ = A.etat && A.etat.config.code_atelier_actif && Api.code() ? 'code=' + encodeURIComponent(Api.code()) : '';
+        var lien = court ? p + (codeQ ? (p.indexOf('?') >= 0 ? '&' : '?') + codeQ : '') :
+          p + (p.indexOf('?') >= 0 ? '&' : '?') + 'api=' + encodeURIComponent(Api.url()) + (codeQ ? '&' + codeQ : '');
+        var qr = '', img = '';
+        try { var q = qrcode(0, 'M'); q.addData(lien); q.make(); img = q.createDataURL(8, 2); qr = '<div class="qr"><img alt="Code QR du lien" src="' + img + '"></div>'; } catch (e) { qr = '<p class="small muted">Code QR indisponible (lien trop long).</p>'; }
+        z.innerHTML = '<p class="small"><b>Code QR pour les téléphones et tablettes</b> et lien à transmettre aux participants (ils ne contiennent pas la clé administrateur) :</p><code class="lien">' + esc(lien) + '</code>' +
+          (A.etat && A.etat.config.code_atelier_actif && !Api.code() ? '<div class="bandeau alerte small"><span class="ico">🔑</span><div>Un code d\'atelier est actif mais n\'est pas connu sur cet appareil : le lien et le QR ne l\'incluent pas. Ressaisissez-le dans Pilotage, ou donnez-le oralement aux participants.</div></div>' : '') + (court ? '<p class="small muted">Lien court : l\'adresse de la Web App est lue dans le config.js du site, le QR est donc plus simple à scanner.</p>' : '') +
+          '<div class="actions" style="margin:10px 0"><button class="btn" id="copier">📋 Copier</button><a class="btn" href="' + esc(lien) + '" target="_blank" rel="noopener">Ouvrir</a>' +
+          (img ? '<button class="btn" id="qr-grand">🔳 QR en plein écran</button><a class="btn" id="qr-dl" download="QR-participants.png" href="' + img + '">⬇ Image du QR</a>' : '') +
+          '<button class="btn" id="enr-lien">Enregistrer dans le Google Sheet</button></div>' + qr;
+        if (img) $('#qr-grand').onclick = function () {
+          A.modale('<h2 style="text-align:center">Scannez pour participer</h2><div style="text-align:center"><img alt="Code QR du lien" src="' + img + '" style="width:min(100%,62vh);max-width:100%;height:auto;image-rendering:pixelated"></div>' +
+            (codeQ ? '<p style="text-align:center;font-size:1.3em">Code d\'atelier : <b>' + esc(Api.code()) + '</b></p>' : '') +
+            '<p class="small muted" style="text-align:center;word-break:break-all">' + esc(lien) + '</p><div class="actions" style="justify-content:center"><button class="btn" data-fermer>Fermer</button></div>', function () {});
+        };
         $('#copier').onclick = function () { (navigator.clipboard ? navigator.clipboard.writeText(lien) : Promise.reject()).then(function () { toast('Lien copié.', 'ok'); }, function () { toast('Copie impossible : sélectionnez le lien.', 'erreur'); }); };
         $('#enr-lien').onclick = function () { adm('sauverConfig', { config: { lien_utilisateur: lien } }, this).then(function () { toast('Lien enregistré (feuille Config).', 'ok'); }); };
       };

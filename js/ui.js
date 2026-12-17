@@ -12,7 +12,7 @@ var App = (function () {
     fiche: null, timer: null, sigEtat: '', sigDonnees: '', geo: null
   };
   A.estAdmin = A.mode === 'admin';
-  var VERSION_UI = '1.7.0';
+  var VERSION_UI = '1.7.1';
   A.versionUI = VERSION_UI;
 
   // ------------------------------------------------------------------ utilitaires
