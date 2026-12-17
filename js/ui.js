@@ -12,6 +12,8 @@ var App = (function () {
     fiche: null, timer: null, sigEtat: '', sigDonnees: '', geo: null
   };
   A.estAdmin = A.mode === 'admin';
+  var VERSION_UI = '1.3.3';
+  A.versionUI = VERSION_UI;
 
   // ------------------------------------------------------------------ utilitaires
   var esc = function (s) { return String(s === null || s === undefined ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
@@ -71,10 +73,21 @@ var App = (function () {
     return Api.appeler('etat', { id_appareil: Api.idAppareil() }).then(function (e) {
       var sig = JSON.stringify([e.config, e.composantes, e.indicateurs, e.resultats, e.appareil]);
       var change = sig !== A.sigEtat;
+      A.versionBackend = e.version_backend || '';
+      alerteVersion();
       A.sigEtat = sig; A.etat = e;
       majEntete();
       return change;
     });
+  }
+  function alerteVersion() {
+    var z = document.getElementById('alerte-version');
+    var ok = !A.estAdmin || Api.estDemo() || A.versionBackend === VERSION_UI;
+    if (ok) { if (z) z.remove(); return; }
+    if (!z) { z = document.createElement('div'); z.id = 'alerte-version'; var c = $('#contenu'); c.parentNode.insertBefore(z, c); }
+    z.innerHTML = '<div class="bandeau danger" style="max-width:1200px;margin:10px auto"><span class="ico">⚠️</span><div><b>Versions différentes.</b> Page : ' + esc(VERSION_UI) +
+      ' · Code.gs en service : ' + esc(A.versionBackend || 'ancienne (antérieure à 1.3.3)') + '. Recollez apps-script/Code.gs puis <b>Déployer › Gérer les déploiements › ✏️ › Version : Nouvelle version › Déployer</b>. ' +
+      'Sans « Nouvelle version », l\'ancien code reste en service.</div></div>';
   }
   function chargerDonnees(force) {
     if (A.donnees && !force) return Promise.resolve(A.donnees);
@@ -548,13 +561,13 @@ var App = (function () {
       h += bon ? '<div class="bandeau ok small"><span class="ico">🧮</span><div>Contrôle : les scores et classes de la feuille « Calculs » du Google Sheet sont identiques à ceux affichés (' + nbc + ' districts).</div></div>'
         : '<div class="bandeau alerte small"><span class="ico">🧮</span><div>Contrôle : la feuille « Calculs » du Google Sheet diffère de l\'affichage (écart max ' + fmt(ecart, 6) + ', ' + nonNum + ' score(s) non numérique(s), ' + diff + ' classe(s) différente(s), ' + nbc + '/' + res.lignes.length + ' districts).' +
           (ex.length ? '<br>Exemples : ' + ex.map(esc).join(' ; ') : '') +
-          (A.estAdmin && d.calculs_sheet.diagnostic ? (function (g) {
+          (A.estAdmin ? (function (g) {
             return '<details style="margin-top:6px"><summary>Diagnostic (à copier pour le support)</summary><pre class="small" style="white-space:pre-wrap;user-select:all">' +
-              esc('Code.gs version : ' + (g.version || 'inconnue (≤ 1.3.1)') + '\nParamètres régionaux du classeur : ' + (g.locale || '?') +
+              esc('Page : ' + VERSION_UI + '\nCode.gs version : ' + (g.version || A.versionBackend || 'ancienne (≤ 1.3.1) : Code.gs pas redéployé') + '\nParamètres régionaux du classeur : ' + (g.locale || '?') +
                 '\n' + (g.cellule || '') + ' affiche : ' + (g.affiche_effectif || '') + '\nFormule : ' + (g.formule_effectif || '') +
                 '\nScore du 1er indicateur affiche : ' + (g.affiche_score_indicateur || '') + '\nValeur brute C5 affiche : ' + (g.affiche_brut || '') +
                 '\nFormule C5 : ' + (g.formule_brut || '') + (g.erreur ? '\nErreur : ' + g.erreur : '')) + '</pre></details>';
-          })(d.calculs_sheet.diagnostic) : '') +
+          })(d.calculs_sheet.diagnostic || {}) : '') +
           (A.estAdmin ? '<br><button class="btn petit" id="regen" style="margin-top:6px">Régénérer la feuille « Calculs »</button>' : ' Prévenez l\'administrateur.') + '</div></div>';
     }
     h += '<div class="carte"><div class="actions" style="justify-content:space-between"><div class="segment" id="seg">' +
