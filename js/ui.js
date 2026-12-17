@@ -12,7 +12,7 @@ var App = (function () {
     fiche: null, timer: null, sigEtat: '', sigDonnees: '', geo: null
   };
   A.estAdmin = A.mode === 'admin';
-  var VERSION_UI = '1.3.4';
+  var VERSION_UI = '1.3.5';
   A.versionUI = VERSION_UI;
 
   // ------------------------------------------------------------------ utilitaires
@@ -82,11 +82,14 @@ var App = (function () {
   }
   function alerteVersion() {
     var z = document.getElementById('alerte-version');
-    var ok = !A.estAdmin || Api.estDemo() || A.versionBackend === VERSION_UI;
+    // Code.gs minimal requis par cette page (à relever seulement quand le backend change)
+    var BACKEND_MIN = '1.3.4';
+    var num = function (v) { return String(v || '0').split('.').map(Number).reduce(function (s, x) { return s * 1000 + (x || 0); }, 0); };
+    var ok = !A.estAdmin || Api.estDemo() || (A.versionBackend && num(A.versionBackend) >= num(BACKEND_MIN));
     if (ok) { if (z) z.remove(); return; }
     if (!z) { z = document.createElement('div'); z.id = 'alerte-version'; var c = $('#contenu'); c.parentNode.insertBefore(z, c); }
     z.innerHTML = '<div class="bandeau danger" style="max-width:1200px;margin:10px auto"><span class="ico">⚠️</span><div><b>Versions différentes.</b> Page : ' + esc(VERSION_UI) +
-      ' · Code.gs en service : ' + esc(A.versionBackend || 'ancienne (antérieure à 1.3.3)') + '. Recollez apps-script/Code.gs puis <b>Déployer › Gérer les déploiements › ✏️ › Version : Nouvelle version › Déployer</b>. ' +
+      ' · Code.gs en service : ' + esc(A.versionBackend || 'ancienne (antérieure à 1.3.3)') + ' (minimum requis : ' + BACKEND_MIN + '). Recollez apps-script/Code.gs puis <b>Déployer › Gérer les déploiements › ✏️ › Version : Nouvelle version › Déployer</b>. ' +
       'Sans « Nouvelle version », l\'ancien code reste en service.</div></div>';
   }
   function chargerDonnees(force) {
@@ -570,6 +573,9 @@ var App = (function () {
           })(d.calculs_sheet.diagnostic || {}) : '') +
           (A.estAdmin ? '<br><button class="btn petit" id="regen" style="margin-top:6px">Régénérer la feuille « Calculs »</button>' : ' Prévenez l\'administrateur.') + '</div></div>';
     }
+    if (!sim) h += '<div class="bandeau info small"><span class="ico">ℹ️</span><div>Le tableau de bord affiche le <b>paramétrage officiel</b> enregistré dans le Google Sheet (indicateurs retenus, modes de classement, poids, k). ' +
+      'Il change quand ce paramétrage change' + (A.estAdmin ? ' (onglets « Indicateurs retenus », « Modes de classement », « Poids », ou « Appliquer » dans le Simulateur)' : '') + ' ; il se met à jour automatiquement. Pour tester d\'autres choix sans rien modifier, utilisez le <b>Simulateur</b>.' +
+      ' <button class="btn petit" id="actualiser">↻ Actualiser</button></div></div>';
     h += '<div class="carte"><div class="actions" style="justify-content:space-between"><div class="segment" id="seg">' +
       SCENARIOS.map(function (s) { return '<button data-s="' + s.id + '" class="' + (A.tb.scenario === s.id ? 'actif' : '') + '">' + s.nom + '</button>'; }).join('') +
       '</div><span class="small muted">Priorité 1 : score ≥ moyenne + ' + fmt(res.stats.k, 2) + ' × écart-type ; Priorité 2 : score ≥ moyenne. Union : P1 si P1 en effectif <b>ou</b> en équité. Noyau robuste : P1 si P1 en effectif <b>et</b> en équité.</span>' +
@@ -637,6 +643,7 @@ var App = (function () {
       z.innerHTML = meilleursParScenario(res, d);
       $$('[data-voir]', z).forEach(function (b) { b.onclick = function () { A.tb.scenario = b.dataset.voir; A.tb.tri = 'rang'; A.tb.sens = 1; rendreTableau(m, sim); }; });
     };
+    if ($('#actualiser')) $('#actualiser').onclick = function () { vueTableau(m); };
     if ($('#regen')) $('#regen').onclick = function () { appel('genererFormules', { cle: A.cleAdmin ? A.cleAdmin() : '' }, this).then(function (r) { var sx = r && r.calculs && r.calculs.syntaxe; toast(sx === 'echec' ? 'Feuille « Calculs » régénérée, mais Google refuse encore les formules : copiez le bloc Diagnostic.' : 'Feuille « Calculs » régénérée' + (sx === 'regional' ? ' (formules écrites en syntaxe française « ; »).' : '.'), sx === 'echec' ? 'erreur' : 'ok'); A.donnees = null; vueTableau(m); }).catch(function () { }); };
     if (A.geo) brancherCarte(parNom, k);
   }
@@ -978,7 +985,10 @@ var App = (function () {
   enregistrerVue('resultats', { titre: 'Résultats', num: 2, rendu: vueResultats, suivi: function () { vueResultats($('#contenu')); } });
   enregistrerVue('methodes', { titre: 'Modes de classement', num: 3, rendu: vueMethodes });
   enregistrerVue('poids', { titre: 'Poids', num: 4, rendu: vuePoids, suivi: function () { vuePoids($('#contenu')); } });
-  enregistrerVue('tableau', { titre: 'Tableau de bord', num: 5, rendu: vueTableau });
+  enregistrerVue('tableau', { titre: 'Tableau de bord', num: 5, rendu: vueTableau, suivi: function () {
+    // paramétrage officiel modifié (indicateurs retenus, méthodes, poids, k) : on recharge les données et on redessine
+    var m = $('#contenu'); Promise.all([chargerDonnees(true), chargerGeo().catch(function () { return null; })]).then(function () { if (A.vue === 'tableau') rendreTableau(m); });
+  } });
   enregistrerVue('simulation', { titre: 'Simulateur', num: 6, rendu: vueSimulation });
 
   function lireLien() {
