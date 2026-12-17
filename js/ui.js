@@ -548,6 +548,13 @@ var App = (function () {
       h += bon ? '<div class="bandeau ok small"><span class="ico">🧮</span><div>Contrôle : les scores et classes de la feuille « Calculs » du Google Sheet sont identiques à ceux affichés (' + nbc + ' districts).</div></div>'
         : '<div class="bandeau alerte small"><span class="ico">🧮</span><div>Contrôle : la feuille « Calculs » du Google Sheet diffère de l\'affichage (écart max ' + fmt(ecart, 6) + ', ' + nonNum + ' score(s) non numérique(s), ' + diff + ' classe(s) différente(s), ' + nbc + '/' + res.lignes.length + ' districts).' +
           (ex.length ? '<br>Exemples : ' + ex.map(esc).join(' ; ') : '') +
+          (A.estAdmin && d.calculs_sheet.diagnostic ? (function (g) {
+            return '<details style="margin-top:6px"><summary>Diagnostic (à copier pour le support)</summary><pre class="small" style="white-space:pre-wrap;user-select:all">' +
+              esc('Code.gs version : ' + (g.version || 'inconnue (≤ 1.3.1)') + '\nParamètres régionaux du classeur : ' + (g.locale || '?') +
+                '\n' + (g.cellule || '') + ' affiche : ' + (g.affiche_effectif || '') + '\nFormule : ' + (g.formule_effectif || '') +
+                '\nScore du 1er indicateur affiche : ' + (g.affiche_score_indicateur || '') + '\nValeur brute C5 affiche : ' + (g.affiche_brut || '') +
+                '\nFormule C5 : ' + (g.formule_brut || '') + (g.erreur ? '\nErreur : ' + g.erreur : '')) + '</pre></details>';
+          })(d.calculs_sheet.diagnostic) : '') +
           (A.estAdmin ? '<br><button class="btn petit" id="regen" style="margin-top:6px">Régénérer la feuille « Calculs »</button>' : ' Prévenez l\'administrateur.') + '</div></div>';
     }
     h += '<div class="carte"><div class="actions" style="justify-content:space-between"><div class="segment" id="seg">' +
