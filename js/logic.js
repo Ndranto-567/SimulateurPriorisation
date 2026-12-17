@@ -269,7 +269,8 @@ var Logic = (function () {
       var nbAbst = 0, nbSupp = 0, vus = {}, lignes = [];
       var idB = 'B' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36);
       var h = store.now();
-      comps.forEach(function (c) {
+      // une composante sans indicateur actif n'est pas soumise au vote (ni choix ni abstention exigés)
+      comps.filter(function (c) { return inds.some(function (i) { return i.actif && i.composante === c.id; }); }).forEach(function (c) {
         var e = b[c.id] || { abstention: false, choix: [] };
         var choix = (e.choix || []).map(str).filter(Boolean);
         if (e.abstention) {
@@ -709,6 +710,20 @@ var Logic = (function () {
     });
   }
 
+  // traçabilité : écrit dans le Google Sheet les données sources des indicateurs et leur recalcul par formules
+  function ecrireSources(store, req) {
+    verifierAdmin(store, req);
+    var s = req.sources;
+    if (!s || !Array.isArray(s.annuelles) || !Array.isArray(s.districts) || !Array.isArray(s.indicateurs) || !s.parametres) throw err('Données sources absentes ou incomplètes.');
+    if (s.annuelles.length > 5000 || s.districts.length > 500 || s.indicateurs.length > 60) throw err('Données sources trop volumineuses.');
+    if (!store.ecrireSources) throw err('Disponible seulement avec le Google Sheet (pas en mode démonstration).');
+    return store.withLock(function () {
+      var r = store.ecrireSources(s);
+      journal(store, 'sources', 'Données sources écrites (' + s.annuelles.length + ' lignes district × année, ' + s.districts.length + ' districts)');
+      r.ok = true; return r;
+    });
+  }
+
   var ACTIONS = {
     etat: etat, voter: voter, proposerMethode: proposerMethode, donnees: donnees,
     verifier: verifier, initialiser: initialiser, sauverConfig: sauverConfig, sauverIndicateurs: sauverIndicateurs,
@@ -716,7 +731,7 @@ var Logic = (function () {
     sauverMethodes: sauverMethodes, sauverPoids: sauverPoids, genererFormules: genererFormules, listeVotes: listeVotes,
     enregistrerParametrage: enregistrerParametrage, supprimerParametrage: supprimerParametrage,
     acces: function () { return { ok: true }; },
-    effacerTests: effacerTests
+    effacerTests: effacerTests, ecrireSources: ecrireSources
   };
   var PUBLIQUES = { acces: 1, etat: 1, voter: 1, proposerMethode: 1, donnees: 1, enregistrerParametrage: 1, supprimerParametrage: 1 };
 

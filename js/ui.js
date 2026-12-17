@@ -12,7 +12,7 @@ var App = (function () {
     fiche: null, timer: null, sigEtat: '', sigDonnees: '', geo: null
   };
   A.estAdmin = A.mode === 'admin';
-  var VERSION_UI = '1.7.1';
+  var VERSION_UI = '1.8.0';
   A.versionUI = VERSION_UI;
 
   // ------------------------------------------------------------------ utilitaires
@@ -117,7 +117,7 @@ var App = (function () {
   function alerteVersion() {
     var z = document.getElementById('alerte-version');
     // Code.gs minimal requis par cette page (à relever seulement quand le backend change)
-    var BACKEND_MIN = '1.7.0';
+    var BACKEND_MIN = '1.8.0';
     var num = function (v) { return String(v || '0').split('.').map(Number).reduce(function (s, x) { return s * 1000 + (x || 0); }, 0); };
     var ok = !A.estAdmin || Api.estDemo() || (A.versionBackend && num(A.versionBackend) >= num(BACKEND_MIN));
     if (ok) { if (z) z.remove(); return; }
@@ -244,6 +244,9 @@ var App = (function () {
   }
 
   // ------------------------------------------------------------------ 1. fiche de vote
+  // composantes soumises au vote : celles qui ont au moins un indicateur actif (une composante vide n'est ni affichée ni exigée)
+  function compsVote(e) { return e.composantes.filter(function (c) { return e.indicateurs.some(function (i) { return i.actif && i.composante === c.id; }); }); }
+  function compsVides(e) { return e.composantes.filter(function (c) { return compsVote(e).indexOf(c) < 0; }); }
   function initFiche() {
     var e = A.etat, t = e.config.tour_actif;
     if (A.fiche && A.fiche.tour === t) return;
@@ -253,7 +256,7 @@ var App = (function () {
     else {
       A.fiche = { tour: t, api: Api.url(), comps: {} };
     }
-    e.composantes.forEach(function (c) { if (!A.fiche.comps[c.id]) A.fiche.comps[c.id] = { abst: false, droite: [], selG: null, selD: null }; });
+    compsVote(e).forEach(function (c) { if (!A.fiche.comps[c.id]) A.fiche.comps[c.id] = { abst: false, droite: [], selG: null, selD: null }; });
   }
   function sauverFiche() { localStorage.setItem('pev_fiche', JSON.stringify(A.fiche)); }
   function jetons() {
@@ -280,14 +283,15 @@ var App = (function () {
       'La flèche se retourne pour pouvoir le remettre à gauche. ' +
       (j.actif ? 'Vous pouvez aussi vous abstenir dans une composante : vous gagnez alors un <b>jeton</b> pour choisir un indicateur supplémentaire dans une autre composante. ' : '') +
       'Tirage <b>' + (cfg.mode_tirage === 'sans_remise' ? 'sans remise' : 'avec remise') + '</b>' +
-      (cfg.mode_tirage === 'sans_remise' ? ' : les indicateurs retenus aux tours précédents ne sont plus proposés.' : ' : tous les indicateurs restent proposés à chaque tour.') + '</p></div>';
+      (cfg.mode_tirage === 'sans_remise' ? ' : les indicateurs retenus aux tours précédents ne sont plus proposés.' : ' : tous les indicateurs restent proposés à chaque tour.') + '</p>' +
+      (compsVides(e).length ? '<p class="small muted" style="margin:6px 0 0">Sans indicateur pour le moment, donc non soumise(s) au vote : ' + compsVides(e).map(function (c) { return esc(c.nom); }).join(', ') + '.</p>' : '') + '</div>';
     if (j.actif) {
       var jt = '';
       for (var k = 0; k < j.total; k++) jt += '<span class="jeton' + (k < j.utilises ? ' vide' : '') + '" title="' + (k < j.utilises ? 'jeton utilisé' : 'jeton disponible') + '">★</span>';
       h += '<div class="carte jetons small"><b>Jetons de report :</b> ' + (j.total ? jt : '<span class="muted">aucun (abstenez-vous dans une composante pour en obtenir un)</span>') +
         (j.total ? ' <span class="muted">' + j.dispo + ' disponible(s)</span>' : '') + '</div>';
     }
-    e.composantes.forEach(function (c) {
+    compsVote(e).forEach(function (c) {
       var f = A.fiche.comps[c.id], ex = exclusDe(c.id);
       var liste = e.indicateurs.filter(function (i) { return i.actif && i.composante === c.id; });
       var gauche = liste.filter(function (i) { return f.droite.indexOf(i.id) < 0; });
@@ -322,11 +326,11 @@ var App = (function () {
     });
     m.innerHTML = h;
 
-    var complet = e.composantes.every(function (c) { var f = A.fiche.comps[c.id]; return f.abst || f.droite.length > 0; });
+    var complet = compsVote(e).every(function (c) { var f = A.fiche.comps[c.id]; return f.abst || f.droite.length > 0; });
     var peutEnvoyer = complet && res.vote_ouvert && !res.votes_clos && !(e.appareil && e.appareil.restant <= 0);
     var b = $('#barre');
     b.classList.remove('hidden');
-    b.innerHTML = '<div class="in"><span class="small muted">' + e.composantes.filter(function (c) { var f = A.fiche.comps[c.id]; return f.abst || f.droite.length; }).length + ' / ' + e.composantes.length + ' composantes complétées' +
+    b.innerHTML = '<div class="in"><span class="small muted">' + compsVote(e).filter(function (c) { var f = A.fiche.comps[c.id]; return f.abst || f.droite.length; }).length + ' / ' + compsVote(e).length + ' composantes complétées' +
       (e.appareil ? ' · bulletins restants : ' + e.appareil.restant : '') + '</span><span class="actions"><button class="btn" id="raz">Effacer</button>' +
       '<button class="btn primaire" id="envoyer"' + (peutEnvoyer ? '' : ' disabled') + '>Valider mon vote</button></span></div>';
 
@@ -394,7 +398,7 @@ var App = (function () {
 
   function envoyerVote() {
     var e = A.etat;
-    var lignes = e.composantes.map(function (c) {
+    var lignes = compsVote(e).map(function (c) {
       var f = A.fiche.comps[c.id];
       return '<tr><th style="color:' + esc(c.couleur) + '">' + esc(c.nom) + '</th><td class="wrap">' +
         (f.abst ? '<i>Abstention</i>' : f.droite.map(function (id, k) { return '<b>' + esc(id) + '</b> ' + esc(ind(id).libelle) + (k ? ' <span class="etiq or">report</span>' : ''); }).join('<br>')) + '</td></tr>';
@@ -402,7 +406,7 @@ var App = (function () {
     var go = function () {
       confirmer('Confirmer mon vote', '<p>Participant : <b>' + esc(Api.nom()) + '</b><br><span class="small muted">Appareil ' + esc(Api.idAppareil()) + ' · tour ' + e.config.tour_actif + '</span></p><table class="t"><tbody>' + lignes + '</tbody></table><p class="small muted">Un bulletin envoyé ne peut plus être modifié.</p>', 'Envoyer').then(function () {
         var bulletin = { composantes: {} };
-        e.composantes.forEach(function (c) { var f = A.fiche.comps[c.id]; bulletin.composantes[c.id] = { abstention: f.abst, choix: f.droite.slice() }; });
+        compsVote(e).forEach(function (c) { var f = A.fiche.comps[c.id]; bulletin.composantes[c.id] = { abstention: f.abst, choix: f.droite.slice() }; });
         appel('voter', { tour: e.config.tour_actif, nom: Api.nom(), id_appareil: Api.idAppareil(), bulletin: bulletin }, $('#envoyer')).then(function () {
           var mes = []; for (var k in A.fiche.comps) mes = mes.concat(A.fiche.comps[k].droite);
           localStorage.setItem('pev_mes_choix', JSON.stringify({ tour: e.config.tour_actif, api: Api.url(), ids: mes }));
@@ -523,6 +527,12 @@ var App = (function () {
   }
 
   // ------------------------------------------------------------------ 5. tableau de bord
+  // indicateurs sans aucune valeur numérique dans Donnees (ex. composante ajoutée, données à saisir plus tard)
+  function sansDonnees(inds) {
+    var avec = {}; (A.donnees.valeurs || []).forEach(function (v) { if (typeof v[2] === 'number' && isFinite(v[2])) avec[v[1]] = true; });
+    return inds.filter(function (i) { return !avec[i.id]; });
+  }
+  A.sansDonnees = sansDonnees;
   A.tb = { scenario: 'union', tri: 'rang', sens: 1, filtre: '', zoom: null, refZD: null };
   function calculTB(sim) {
     var d = A.donnees;
@@ -569,7 +579,7 @@ var App = (function () {
   function rendreTableau(m, sim) {
     var d = A.donnees, cfg = d.config;
     var c = calculTB(sim), inds = c.inds, res = c.res;
-    if (!inds.length) { m.innerHTML = sim ? '<div class="bandeau alerte"><span class="ico">☝️</span><div>Sélectionnez au moins un indicateur pour lancer la simulation.</div></div>' : '<div class="bandeau alerte"><span class="ico">⏳</span><div>Le tableau de bord sera disponible quand les indicateurs retenus, leurs méthodes de classement et leurs poids auront été paramétrés.</div></div>'; return; }
+    if (!inds.length) { m.innerHTML = sim ? '<div class="bandeau alerte"><span class="ico">☝️</span><div>Sélectionnez au moins un indicateur ' + ((A.sim && A.sim.sansDonnees && A.sim.sansDonnees.length) ? '<b>ayant des données</b> (sans donnée : ' + A.sim.sansDonnees.map(esc).join(', ') + ')' : '') + ' pour lancer la simulation.</div></div>' : '<div class="bandeau alerte"><span class="ico">⏳</span><div>Le tableau de bord sera disponible quand les indicateurs retenus, leurs méthodes de classement et leurs poids auront été paramétrés.</div></div>'; return; }
     var te = 0, tq = 0; inds.forEach(function (i) { te += i.poids_effectif; tq += i.poids_equite; });
     var k = cleScenario();
     var parNom = {}; res.lignes.forEach(function (l) { parNom[l.district] = l; });
@@ -618,6 +628,10 @@ var App = (function () {
     if (!sim) h += '<div class="bandeau info small"><span class="ico">ℹ️</span><div>Le tableau de bord affiche le <b>paramétrage officiel</b> enregistré dans le Google Sheet (indicateurs retenus, modes de classement, poids, k). ' +
       'Il change quand ce paramétrage change' + (A.estAdmin ? ' (onglets « Indicateurs retenus », « Modes de classement », « Poids », ou « Appliquer » dans le Simulateur)' : '') + ' ; il se met à jour automatiquement. Pour tester d\'autres choix sans rien modifier, utilisez le <b>Simulateur</b>.' +
       ' <button class="btn petit" id="actualiser">↻ Actualiser</button></div></div>';
+    var vides = sim ? (A.sim.sansDonnees || []) : sansDonnees(inds).map(function (i) { return i.id; });
+    if (vides.length) h += '<div class="bandeau alerte"><span class="ico">📭</span><div><b>Indicateur(s) sans aucune donnée : ' + vides.map(esc).join(', ') + '.</b> ' +
+      (sim ? 'Ils sont <b>exclus du calcul</b> du simulateur (rien n\'est inventé) jusqu\'à la saisie de leurs valeurs.' :
+        'Ils sont retenus dans le paramétrage officiel : chaque district reçoit la valeur neutre (' + fmt(Number(A.donnees.config.valeur_neutre) || 50, 0) + '), ce qui ne change pas l\'ordre des districts mais rapproche tous les scores. Retirez-les des indicateurs retenus ou saisissez leurs données' + (A.estAdmin ? ' (onglet « Indicateurs & données »)' : '') + '.') + '</div></div>';
     var memesPoids = inds.every(function (i) { return Math.abs((Number(i.poids_effectif) || 0) - (Number(i.poids_equite) || 0)) < 1e-9; });
     var memesP1 = res.lignes.every(function (l) { return (l.classe_effectif === 'Priorité 1') === (l.classe_equite === 'Priorité 1'); });
     if (memesPoids) h += '<div class="bandeau alerte"><span class="ico">⚖️</span><div><b>Les poids « orienté effectif » et « orienté équité » sont identiques</b> pour chaque indicateur : les deux scores sont donc égaux et les quatre scénarios donnent les <b>mêmes districts Priorité 1</b>. ' +
@@ -827,6 +841,9 @@ var App = (function () {
       else if (!i.methode) i.methode = 'percentile';
       return i;
     });
+    var vides = sansDonnees(inds).map(function (i) { return i.id; });
+    s.sansDonnees = vides;
+    if (vides.length) inds = inds.filter(function (i) { return vides.indexOf(i.id) < 0; });
     [['poids_effectif', /^effectif$/i], ['poids_equite', /^(équité|equite)$/i]].forEach(function (sys) {
       var autre = sys[0] === 'poids_effectif' ? /^(équité|equite)$/i : /^effectif$/i;
       var elig = inds.filter(function (i) { return !autre.test(i.type); });

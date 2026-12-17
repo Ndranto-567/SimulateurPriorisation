@@ -37,6 +37,11 @@
         '<div class="bandeau alerte"><span class="ico">⏳</span><div>Classeur vide : créez les feuilles et chargez les données de départ.</div></div>') +
         '<p class="small">Les <b>données de départ</b> sont celles du classeur <i>Donnees_Gavi_6.0_complet1.xlsx</i> (feuille « Indicateurs scénarios », 15/12/2026) : 20 indicateurs répartis en 4 composantes (Vaccination, Surveillance, Logistique, Qualité des données) et leurs valeurs pour 115 districts (11 valeurs manquantes, laissées vides).</p>' +
         '<div class="actions"><button class="btn" id="init-vide">Créer / vérifier les feuilles</button><button class="btn primaire" id="init-seed">' + (A.etat.initialise ? 'Remplacer par les données de départ…' : 'Créer les feuilles et charger les données de départ') + '</button></div></div>';
+      h += '<div class="carte"><h2>Traçabilité : données sources et calcul des indicateurs</h2>' +
+        '<p class="small">Écrit dans le Google Sheet les <b>données sources</b> des 20 indicateurs de départ (doses DHIS2, cibles, zéro dose, cVDPV, rougeole, ECV, agrégats de dispersion, avec la cellule d\'origine du classeur Excel) et leur <b>recalcul par formules</b>. Six feuilles : ' +
+        '<code>Sources_parametres</code>, <code>Sources_annuelles</code>, <code>Sources_districts</code>, <code>Calcul_indicateurs</code>, <code>Controle_sources</code> (comparaison avec Donnees) et <code>Methodes_sources</code> (formules expliquées). ' +
+        'Les feuilles de l\'application ne sont pas modifiées. Relancer remplace ces six feuilles.</p>' +
+        '<div class="actions"><button class="btn primaire" id="ecr-sources"' + (url === 'demo' ? ' disabled title="Nécessite le Google Sheet"' : '') + '>📑 Écrire les données sources et leur calcul</button></div><div id="sources-res"></div></div>';
       h += '<div class="carte"><h2>Lien et code QR des participants (téléphones, tablettes)</h2>' +
         '<label class="champ"><span>Adresse publique de la page participants (index.html hébergée, ex. GitHub Pages)</span><input type="url" id="pub" value="' + esc(public_) + '" placeholder="https://…/index.html"></label>' +
         '<div id="lien-zone"></div></div>';
@@ -66,6 +71,24 @@
     if ($('#oublier-cle')) $('#oublier-cle').onclick = function (ev) { ev.preventDefault(); sessionStorage.removeItem(CLE); localStorage.removeItem(CLE); toast('Clé oubliée sur cet appareil.', 'ok'); vueConnexion(m); };
     $('#demo').onclick = function () { Api.definirUrl('demo'); A.etat = null; recharger('connexion').then(function () { A.demarrerSuivi(); }); };
     if ($('#init-vide')) $('#init-vide').onclick = function () { adm('initialiser', {}, this).then(function () { toast('Feuilles prêtes.', 'ok'); recharger(); }).catch(function () { }); };
+    if ($('#ecr-sources')) $('#ecr-sources').onclick = function () {
+      var bt = this;
+      var charger = window.PEV_SOURCES ? Promise.resolve() : new Promise(function (ok, ko) {
+        var sc = document.createElement('script'); sc.src = 'data/sources.js?v=' + encodeURIComponent(A.versionUI || '');
+        sc.onload = ok; sc.onerror = function () { ko(new Error('Fichier data/sources.js introuvable : publiez-le avec le site.')); }; document.head.appendChild(sc);
+      });
+      charger.then(function () {
+        if (!window.PEV_SOURCES) throw new Error('Données sources absentes (data/sources.js).');
+        toast('Écriture des six feuilles en cours (environ 30 secondes)…', 'info');
+        return adm('ecrireSources', { sources: window.PEV_SOURCES }, bt);
+      }).then(function (r) {
+        var c = r.controle || {}, ech = (r.echec || []).length, nb = function (x) { return (typeof x === 'number' && isFinite(x)) ? x : '?'; };
+        $('#sources-res').innerHTML = '<div class="bandeau ' + (ech ? 'danger' : (c.differents ? 'alerte' : 'ok')) + ' small"><span class="ico">' + (ech ? '⚠️' : '✅') + '</span><div>' +
+          (ech ? '<b>Formules refusées par Google dans : ' + esc(r.echec.join(', ')) + '.</b> Envoyez-moi une capture de la feuille concernée. ' : '<b>Six feuilles écrites</b> (' + r.lignes.annuelles + ' lignes district × année, ' + r.lignes.districts + ' districts). ') +
+          'Contrôle : <b>' + nb(c.ok) + '</b> valeurs identiques à Donnees, <b>' + nb(c.differents) + '</b> différentes, <b>' + nb(c.manquants) + '</b> manquantes (non imputées). Détail : feuille <code>Controle_sources</code>.</div></div>';
+        toast('Données sources écrites.', 'ok');
+      }, function (e) { toast(e.message, 'erreur'); });
+    };
     if ($('#init-seed')) $('#init-seed').onclick = function () {
       var b = this;
       var go = function () {
