@@ -12,7 +12,7 @@ var App = (function () {
     fiche: null, timer: null, sigEtat: '', sigDonnees: '', geo: null
   };
   A.estAdmin = A.mode === 'admin';
-  var VERSION_UI = '1.5.0';
+  var VERSION_UI = '1.6.0';
   A.versionUI = VERSION_UI;
 
   // ------------------------------------------------------------------ utilitaires
@@ -59,7 +59,17 @@ var App = (function () {
     return promesse.then(function (r) { btn.disabled = false; btn.innerHTML = txt; return r; }, function (e) { btn.disabled = false; btn.innerHTML = txt; throw e; });
   }
   function appel(action, params, btn) {
-    return occupe(btn, Api.appeler(action, params)).catch(function (e) { toast(e.message, 'erreur'); throw e; });
+    return occupe(btn, Api.appeler(action, params)).catch(function (e) { if (e.codeRequis) demanderCode(e.message); else toast(e.message, 'erreur'); throw e; });
+  }
+  var codeOuvert = false;
+  function demanderCode(msg) {
+    if (codeOuvert) return; codeOuvert = true;
+    modale('<h2>Code d\'atelier</h2><p>' + esc(msg || 'Cet atelier est protégé.') + '</p><label class="champ"><span>Code donné par l\'organisateur</span><input type="text" id="code-at" autocomplete="off" maxlength="40"></label>' +
+      '<div class="actions" style="justify-content:flex-end"><button class="btn primaire" id="ok-code">Valider</button></div>', function (v, fermer) {
+      var go = function () { var c = $('#code-at', v).value.trim(); if (!c) return; Api.definirCode(c); fermer(); codeOuvert = false; A.etat = null; demarrer(); };
+      $('#ok-code', v).onclick = go; $('#code-at', v).onkeydown = function (e) { if (e.key === 'Enter') go(); };
+      v.onclick = null; setTimeout(function () { $('#code-at', v).focus(); }, 50);
+    });
   }
   function classeCss(c) { return c === 'Priorité 1' ? 'p1' : c === 'Priorité 2' ? 'p2' : c === 'Priorité 3' ? 'p3' : 'na'; }
 
@@ -107,7 +117,7 @@ var App = (function () {
   function alerteVersion() {
     var z = document.getElementById('alerte-version');
     // Code.gs minimal requis par cette page (à relever seulement quand le backend change)
-    var BACKEND_MIN = '1.5.0';
+    var BACKEND_MIN = '1.6.0';
     var num = function (v) { return String(v || '0').split('.').map(Number).reduce(function (s, x) { return s * 1000 + (x || 0); }, 0); };
     var ok = !A.estAdmin || Api.estDemo() || (A.versionBackend && num(A.versionBackend) >= num(BACKEND_MIN));
     if (ok) { if (z) z.remove(); return; }
@@ -177,7 +187,7 @@ var App = (function () {
     if (!Api.url() && !A.vues[id].sansConnexion) { m.innerHTML = ''; return afficherSansLien(); }
     if (!A.etat && !A.vues[id].sansConnexion) {
       m.innerHTML = '<div class="carte center muted"><span class="spin"></span> Chargement…</div>';
-      return chargerEtat().then(function () { aller(id); }, function (e) { m.innerHTML = '<div class="bandeau danger"><span class="ico">⚠️</span><div><b>Connexion impossible.</b><br>' + esc(e.message) + '</div></div>' + (A.estAdmin ? '' : '<button class="btn" id="changer-lien">Saisir un autre lien de travail</button>'); if ($('#changer-lien')) $('#changer-lien').onclick = function () { Api.oublierUrl(); A.etat = null; demarrer(); }; if (A.estAdmin) m.innerHTML += '<button class="btn" onclick="App.aller(\'connexion\')">Vérifier la connexion</button>'; });
+      return chargerEtat().then(function () { aller(id); }, function (e) { if (e.codeRequis) { m.innerHTML = '<div class="bandeau alerte"><span class="ico">🔑</span><div>' + esc(e.message) + '</div></div>'; return demanderCode(e.message); } m.innerHTML = '<div class="bandeau danger"><span class="ico">⚠️</span><div><b>Connexion impossible.</b><br>' + esc(e.message) + '</div></div>' + (A.estAdmin ? '' : '<button class="btn" id="changer-lien">Saisir un autre lien de travail</button>'); if ($('#changer-lien')) $('#changer-lien').onclick = function () { Api.oublierUrl(); A.etat = null; demarrer(); }; if (A.estAdmin) m.innerHTML += '<button class="btn" onclick="App.aller(\'connexion\')">Vérifier la connexion</button>'; });
     }
     if (A.etat && A.etat.initialise === false && !A.vues[id].sansConnexion) {
       m.innerHTML = '<div class="bandeau alerte"><span class="ico">⏳</span><div>Le classeur n\'est pas encore initialisé par l\'administrateur.' + (A.estAdmin ? ' Allez dans « Connexion » pour l\'initialiser.' : '') + '</div></div>';
@@ -1030,6 +1040,7 @@ var App = (function () {
 
   function lireLien() {
     var p = new URLSearchParams(location.search);
+    if (p.get('code')) { Api.definirCode(p.get('code')); p.delete('code'); var r0 = p.toString(); history.replaceState(null, '', location.pathname + (r0 ? '?' + r0 : '') + location.hash); }
     var api = p.get('api');
     if (api && !Api.urlValide(api)) {
       setTimeout(function () { toast('Le lien de travail est incorrect : il doit contenir l\'URL de la Web App Apps Script (https://script.google.com/macros/s/…/exec).', 'erreur'); }, 300);
@@ -1055,6 +1066,7 @@ var App = (function () {
       if (!A.estAdmin && !Api.nom()) demanderNom(true).then(function () { aller(cible); });
       else aller(cible);
     }, function (e) {
+      if (e.codeRequis) { $('#contenu').innerHTML = '<div class="bandeau alerte"><span class="ico">🔑</span><div>' + esc(e.message) + '</div></div>'; return demanderCode(e.message); }
       aller(cible);
       toast(e.message, 'erreur');
     });
@@ -1073,6 +1085,7 @@ var App = (function () {
 
   // API publique (utilisée par admin.js)
   A.esc = esc; A.$ = $; A.$$ = $$; A.fmt = fmt; A.toast = toast; A.modale = modale; A.confirmer = confirmer; A.appel = appel;
+  A.demanderCode = demanderCode;
   A.comp = comp; A.ind = ind; A.retenus = retenus; A.couleur = couleur; A.chargerEtat = chargerEtat; A.chargerDonnees = chargerDonnees;
   A.enregistrerVue = enregistrerVue; A.aller = aller; A.demarrer = demarrer; A.init = init; A.cartesMethodes = cartesMethodes; A.nomMethode = nomMethode;
   A.listeResultats = listeResultats; A.vueResultats = vueResultats; A.demarrerSuivi = demarrerSuivi; A.construireOnglets = construireOnglets;

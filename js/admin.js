@@ -28,6 +28,8 @@
       '<label class="champ"><span>Clé administrateur</span><input type="password" id="cle" value="' + esc(Api.estDemo() ? '' : cle()) + '" autocomplete="off"></label>' +
       '<label class="switch small" style="margin-bottom:10px"><input type="checkbox" id="memo"' + (localStorage.getItem(CLE) ? ' checked' : '') + '> Mémoriser la clé sur cet appareil</label>' +
       '<div class="actions"><button class="btn primaire" id="tester">Se connecter et vérifier</button><button class="btn" id="demo">Mode démonstration (sans Google)</button></div>' +
+      (A.cleFaible ? '<div class="bandeau danger small" style="margin-top:10px"><span class="ico">🔓</span><div><b>Clé administrateur trop faible</b> (moins de 16 caractères ou valeur par défaut). Changez-la : Apps Script › Paramètres du projet › Propriétés du script › ADMIN_KEY (ou relancez <code>definirCleAdmin</code>, qui génère une clé aléatoire de 24 caractères), puis reconnectez-vous ici.</div></div>' : '') +
+      '<p class="small muted">Ne cochez « Mémoriser » que sur un ordinateur personnel. Sinon la clé est oubliée à la fermeture de l\'onglet. <a href="#" id="oublier-cle">Oublier la clé sur cet appareil</a></p>' +
       '<p class="small muted" style="margin-top:10px">Connexion actuelle : <b>' + (url ? (url === 'demo' ? 'démonstration (données dans ce navigateur)' : esc(url)) : 'aucune') + '</b></p></div>';
     if (url && A.etat) {
       h += '<div class="carte"><h2>Initialisation du classeur</h2>' + (A.etat.initialise ?
@@ -38,6 +40,13 @@
       h += '<div class="carte"><h2>Lien de travail des participants</h2>' +
         '<label class="champ"><span>Adresse publique de la page participants (index.html hébergée, ex. GitHub Pages)</span><input type="url" id="pub" value="' + esc(public_) + '" placeholder="https://…/index.html"></label>' +
         '<div id="lien-zone"></div></div>';
+      var urlC = Api.urlConfig(), ok_ = urlC && urlC === url;
+      h += '<div class="carte"><h2>Connexion automatique des participants (sans lien ni QR)</h2>' +
+        '<p class="small">Une page web ne peut pas « trouver » seule le Google Sheet : elle doit connaître l\'adresse de la Web App. Pour que les participants sur ordinateur soient connectés en ouvrant simplement la page, cette adresse est publiée avec le site dans un petit fichier <code>config.js</code>.</p>' +
+        '<ol class="small"><li>Cliquez sur « Télécharger config.js » (il contient l\'URL de la connexion actuelle).</li><li>Sur GitHub, déposez-le à la racine du site (à côté de <code>index.html</code>), en remplaçant l\'ancien.</li><li>Attendez 1 à 2 minutes la mise à jour de GitHub Pages. Les participants ouvrent ensuite simplement la page.</li></ol>' +
+        '<div class="bandeau ' + (ok_ ? 'ok' : 'alerte') + ' small"><span class="ico">' + (ok_ ? '✅' : 'ℹ️') + '</span><div>' + (ok_ ? 'Le config.js de ce site contient déjà cette adresse.' : urlC ? 'Le config.js de ce site contient une <b>autre</b> adresse : ' + esc(urlC) + '.' : 'Le config.js de ce site ne contient pas encore d\'adresse.') + '</div></div>' +
+        '<div class="actions"><button class="btn primaire" id="dl-config"' + (url === 'demo' ? ' disabled' : '') + '>⬇ Télécharger config.js</button></div>' +
+        '<p class="small muted">Le lien avec « ?api=… » et le code QR restent valables (ils sont prioritaires). L\'URL de la Web App ne change pas quand vous redéployez une « Nouvelle version » : config.js n\'est à refaire que si vous créez un nouveau déploiement.</p></div>';
     }
     m.innerHTML = h;
     $('#tester').onclick = function () {
@@ -47,8 +56,14 @@
       sessionStorage.setItem(CLE, k);
       if ($('#memo').checked) localStorage.setItem(CLE, k); else localStorage.removeItem(CLE);
       A.etat = null;
-      adm('verifier', {}, this).then(function () { toast('Connexion administrateur réussie.', 'ok'); return recharger('connexion'); }).then(function () { A.demarrerSuivi(); });
+      adm('verifier', {}, this).then(function (r) { A.cleFaible = !!(r && r.cle_faible); toast('Connexion administrateur réussie.', 'ok'); return recharger('connexion'); }).then(function () { A.demarrerSuivi(); });
     };
+    if ($('#dl-config')) $('#dl-config').onclick = function () {
+      var txt = '/*\n * Configuration du site : adresse de la Web App Google Apps Script.\n * Généré par admin.html le ' + new Date().toLocaleString('fr-FR') + '. À déposer à la racine du site, à côté de index.html.\n */\nwindow.PEV_CONFIG = { api: ' + JSON.stringify(Api.url()) + ' };\n';
+      var a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([txt], { type: 'text/javascript' })); a.download = 'config.js'; document.body.appendChild(a); a.click(); a.remove();
+      toast('config.js téléchargé : déposez-le à la racine du site sur GitHub.', 'ok');
+    };
+    if ($('#oublier-cle')) $('#oublier-cle').onclick = function (ev) { ev.preventDefault(); sessionStorage.removeItem(CLE); localStorage.removeItem(CLE); toast('Clé oubliée sur cet appareil.', 'ok'); vueConnexion(m); };
     $('#demo').onclick = function () { Api.definirUrl('demo'); A.etat = null; recharger('connexion').then(function () { A.demarrerSuivi(); }); };
     if ($('#init-vide')) $('#init-vide').onclick = function () { adm('initialiser', {}, this).then(function () { toast('Feuilles prêtes.', 'ok'); recharger(); }).catch(function () { }); };
     if ($('#init-seed')) $('#init-seed').onclick = function () {
@@ -72,7 +87,7 @@
         var z = $('#lien-zone');
         if (Api.estDemo()) { z.innerHTML = '<div class="bandeau info small"><span class="ico">ℹ️</span><div>En mode démonstration, ouvrez <a href="index.html" target="_blank">index.html</a> dans un autre onglet de ce navigateur pour voter.</div></div>'; return; }
         if (!/^https:\/\//.test(p)) { z.innerHTML = '<p class="small muted">Saisissez l\'adresse https de la page participants pour générer le lien et le code QR.</p>'; return; }
-        var lien = p + (p.indexOf('?') >= 0 ? '&' : '?') + 'api=' + encodeURIComponent(Api.url());
+        var lien = p + (p.indexOf('?') >= 0 ? '&' : '?') + 'api=' + encodeURIComponent(Api.url()) + (A.etat && A.etat.config.code_atelier_actif && Api.code() ? '&code=' + encodeURIComponent(Api.code()) : '');
         var qr = '';
         try { var q = qrcode(0, 'M'); q.addData(lien); q.make(); qr = '<div class="qr"><img alt="Code QR du lien" src="' + q.createDataURL(6, 2) + '"></div>'; } catch (e) { qr = '<p class="small muted">Code QR indisponible (lien trop long).</p>'; }
         z.innerHTML = '<p class="small">Lien à transmettre aux participants (il ne contient pas la clé administrateur) :</p><code class="lien">' + esc(lien) + '</code>' +
@@ -267,6 +282,9 @@
       '<option value="avec_remise"' + (cfg.mode_tirage === 'avec_remise' ? ' selected' : '') + '>Avec remise – tous les indicateurs restent en lice, voix cumulées</option></select></label>' +
       '<label class="switch" style="margin-bottom:10px"><input type="checkbox" id="c-rep"' + (cfg.report_abstention === 'OUI' ? ' checked' : '') + '> Autoriser le report d\'une abstention sur une autre composante</label>' +
       '<label class="champ"><span>Rafraîchissement des résultats (secondes)</span><input type="number" min="3" max="120" id="c-raf" value="' + cfg.rafraichissement_s + '"></label>' +
+      '<label class="champ"><span>Code d\'atelier (facultatif) – ' + (cfg.code_atelier_actif ? '<b>actif</b>' : 'aucun : toute personne ayant l\'adresse peut voter') + '</span><input type="text" id="c-code" maxlength="40" autocomplete="off" placeholder="' + (cfg.code_atelier_actif ? 'laisser vide pour le garder, ou saisir un nouveau code' : 'ex. PEV-MADA-2026') + '"></label>' +
+      (cfg.code_atelier_actif ? '<label class="switch small" style="margin-bottom:10px"><input type="checkbox" id="c-code-sup"> Supprimer le code d\'atelier</label>' : '') +
+      '<p class="small muted" style="margin-top:-4px">Avec un code, seuls les participants qui le connaissent peuvent voir et voter. Le lien et le QR de l\'onglet Connexion l\'incluent ; donnez-le aussi oralement pour ceux qui ouvrent la page directement.</p>' +
       '<button class="btn primaire" id="c-enr">Enregistrer</button></div>';
     h += '<div class="carte"><h2>Déroulement</h2><div class="kpis"><div class="kpi"><div class="v">' + cfg.tour_actif + ' / ' + cfg.nb_tours + '</div><div class="l">tour actif</div></div>' +
       '<div class="kpi"><div class="v" style="color:' + (r.votes_clos ? 'var(--gris)' : r.vote_ouvert ? 'var(--ok)' : 'var(--alerte)') + '">' + (r.votes_clos ? 'Clos' : r.vote_ouvert ? 'Ouvert' : 'Fermé') + '</div><div class="l">état du vote' + (fige ? ' · tour figé' : '') + '</div></div>' +
@@ -287,6 +305,9 @@
     $('#c-enr').onclick = function () {
       var c = { titre: $('#c-titre').value.trim(), nb_tours: Number($('#c-tours').value), votes_max_par_appareil: Number($('#c-max').value), report_abstention: $('#c-rep').checked ? 'OUI' : 'NON', rafraichissement_s: Number($('#c-raf').value) };
       if (!aVotes) c.mode_tirage = $('#c-mode').value;
+      var nc = $('#c-code').value.trim(), sup = $('#c-code-sup') && $('#c-code-sup').checked;
+      if (sup) c.code_atelier = ''; else if (nc) c.code_atelier = nc;
+      if (sup) Api.definirCode(''); else if (nc) Api.definirCode(nc);
       adm('sauverConfig', { config: c }, this).then(function () { toast('Paramètres enregistrés.', 'ok'); recharger(); });
     };
     $$('[data-op]', m).forEach(function (b) {

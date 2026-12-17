@@ -40,15 +40,20 @@ var Api = (function () {
 
   // Seules sont acceptées : l'URL d'une Web App Apps Script, « demo », ou un serveur local de test
   function urlValide(u) { return u === 'demo' || /^https:\/\/script\.google(usercontent)?\.com\/.+/.test(u) || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\//.test(u); }
+  // adresse publiée avec le site (config.js), utilisée quand aucun lien n'a été ouvert sur cet appareil
+  function urlConfig() { var c = window.PEV_CONFIG && window.PEV_CONFIG.api ? String(window.PEV_CONFIG.api).trim() : ''; return c && c !== 'demo' && urlValide(c) ? c : ''; }
   function url() {
     var u = localStorage.getItem(CLE_URL) || '';
-    if (u && !urlValide(u)) { localStorage.removeItem(CLE_URL); return ''; }
-    return u;
+    if (u && !urlValide(u)) { localStorage.removeItem(CLE_URL); u = ''; }
+    return u || urlConfig();
   }
   function estDemo() { return url() === 'demo'; }
 
   function appeler(action, params) {
     var req = Object.assign({ action: action }, params || {});
+    if (req.code === undefined && localStorage.getItem('pev_code')) req.code = localStorage.getItem('pev_code');
+    // page administrateur : la clé (envoyée dans le corps POST, jamais dans l'adresse) ouvre aussi l'accès quand un code d'atelier est actif
+    if (window.APP_MODE === 'admin' && req.cle === undefined) { var ka = sessionStorage.getItem('pev_admin_cle') || localStorage.getItem('pev_admin_cle'); if (ka) req.cle = ka; }
     var u = url();
     if (!u) return Promise.reject(new Error("Aucun lien de travail n'est configuré."));
     if (u === 'demo') {
@@ -70,7 +75,7 @@ var Api = (function () {
         try { r = JSON.parse(t); } catch (e) {
           throw new Error("Réponse inattendue du serveur. Vérifiez que la Web App est déployée avec l'accès « Tout le monde ».");
         }
-        if (!r.ok) throw new Error(r.erreur || 'Erreur inconnue.');
+        if (!r.ok) { var er = new Error(r.erreur || 'Erreur inconnue.'); if (r.code_requis) er.codeRequis = true; throw er; }
         return r;
       }, function (e) {
         if (e && e.name === 'TypeError') throw new Error('Connexion impossible au serveur (réseau ou lien incorrect).');
@@ -79,10 +84,12 @@ var Api = (function () {
   }
 
   return {
-    appeler: appeler, url: url, urlValide: urlValide, estDemo: estDemo, idAppareil: idAppareil,
+    appeler: appeler, url: url, urlConfig: urlConfig, urlValide: urlValide, estDemo: estDemo, idAppareil: idAppareil,
     definirUrl: function (u) { u = (u || '').trim(); if (u && !urlValide(u)) throw new Error('Lien invalide : il doit s\'agir de l\'URL de la Web App Google Apps Script (https://script.google.com/macros/s/…/exec).'); localStorage.setItem(CLE_URL, u); },
     oublierUrl: function () { localStorage.removeItem(CLE_URL); },
     nom: function () { return localStorage.getItem(CLE_NOM) || ''; },
+    code: function () { return localStorage.getItem('pev_code') || ''; },
+    definirCode: function (c) { c = (c || '').trim(); if (c) localStorage.setItem('pev_code', c); else localStorage.removeItem('pev_code'); },
     definirNom: function (n) { localStorage.setItem(CLE_NOM, (n || '').trim()); },
     viderDemo: function () { localStorage.removeItem(CLE_DB); }
   };

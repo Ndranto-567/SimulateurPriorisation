@@ -97,6 +97,7 @@ var Logic = (function () {
     out.k_ecart_type = num(out.k_ecart_type, 1);
     out.valeur_neutre = num(out.valeur_neutre, 50);
     out.rafraichissement_s = num(out.rafraichissement_s, 8);
+    out.code_atelier_actif = !!str(c.code_atelier);
     return out;
   }
   function journal(store, action, detail) {
@@ -118,11 +119,22 @@ var Logic = (function () {
       return { id: str(r.id), nom: str(r.nom), ordre: num(r.ordre, 0), couleur: str(r.couleur) };
     }).filter(function (c) { return c.id; }).sort(function (a, b) { return a.ordre - b.ordre; });
   }
+  function egaux(a, b) { // comparaison à temps constant (durée indépendante du contenu de la clé)
+    a = String(a); b = String(b);
+    var d = a.length ^ b.length;
+    for (var i = 0; i < b.length; i++) d |= (a.charCodeAt(i) || 0) ^ b.charCodeAt(i);
+    return d === 0;
+  }
+  function cleAdminValide(store, req) { var at = store.adminKey(); return !!(at && req && req.cle && egaux(str(req.cle), at)); }
   function verifierAdmin(store, req) {
+    if (req && req._adminOk) return;
     var attendu = store.adminKey();
     if (!attendu) throw err("Aucune clé administrateur n'est définie dans le script (propriété ADMIN_KEY).");
-    if (str(req.cle) !== String(attendu)) throw err('Clé administrateur incorrecte.');
+    if (store.bloque && store.bloque('admin')) throw err('Trop d\'essais de clé administrateur incorrects : accès administrateur suspendu 15 minutes.');
+    if (!egaux(str(req.cle), attendu)) { if (store.echec) store.echec('admin'); throw err('Clé administrateur incorrecte.'); }
+    req._adminOk = true;
   }
+  function cleFaible(k) { k = String(k || ''); return k.length < 16 || /changez|^demo$|^admin|^secret$|^1234/i.test(k); }
 
   // ---------- résultats des votes ----------
   function compterTour(votes, tour) {
@@ -358,7 +370,7 @@ var Logic = (function () {
     });
   }
 
-  function verifier(store, req) { verifierAdmin(store, req); return { ok: true }; }
+  function verifier(store, req) { verifierAdmin(store, req); return { ok: true, cle_faible: cleFaible(store.adminKey()), code_atelier_actif: !!str((store.getConfig() || {}).code_atelier) }; }
 
   var CLES_MODIFIABLES = ['titre', 'nb_tours', 'mode_tirage', 'votes_max_par_appareil', 'report_abstention', 'k_ecart_type',
     'manquants', 'valeur_neutre', 'rafraichissement_s', 'lien_utilisateur'];
@@ -375,8 +387,14 @@ var Logic = (function () {
     if (Number(cfg.tour_actif) > 1 || store.read('Votes').length) {
       if (maj.mode_tirage && maj.mode_tirage !== cfg.mode_tirage) throw err('Le mode de tirage ne peut plus être changé : des votes existent. Réinitialisez les votes d\'abord.');
     }
+    if (c.code_atelier !== undefined && c.code_atelier !== null) {
+      var code = str(c.code_atelier);
+      if (code && (code.length < 4 || code.length > 40)) throw err('Le code d\'atelier doit compter de 4 à 40 caractères.');
+      maj.code_atelier = code;
+    }
     maj.maj = store.now();
     store.setConfig(maj);
+    if (maj.code_atelier !== undefined) maj.code_atelier = maj.code_atelier ? '(défini)' : '(supprimé)';
     journal(store, 'config', JSON.stringify(maj));
     var calc = null;
     if (indicateurs(store).some(function (i) { return i.retenu; })) calc = regenerer(store);
@@ -630,13 +648,19 @@ var Logic = (function () {
     if (!nom) throw err('Donnez un nom au paramétrage.');
     if (!auteur) throw err('Le nom du participant est obligatoire.');
     if (!req.contenu || typeof req.contenu !== 'object') throw err('Paramétrage vide.');
+    if (nom.length > 100) throw err('Nom du paramétrage trop long (100 caractères au plus).');
+    if (str(req.description).length > 500) throw err('Commentaire trop long (500 caractères au plus).');
     var contenu = JSON.stringify(req.contenu);
     if (contenu.length > 45000) throw err('Paramétrage trop volumineux.');
     var estAdmin = false;
-    try { verifierAdmin(store, req); estAdmin = true; } catch (e) { estAdmin = false; }
+    estAdmin = cleAdminValide(store, req);
     return store.withLock(function () {
       var rows = store.read('Parametrages');
       var meme = rows.filter(function (r) { return str(r.nom).toLowerCase() === nom.toLowerCase(); })[0];
+      if (!meme && !estAdmin) {
+        if (rows.length >= 500) throw err('Nombre maximal de paramétrages atteint (500) : demandez à l\'administrateur d\'en supprimer.');
+        if (rows.filter(function (r) { return str(r.id_appareil) === app; }).length >= 50) throw err('Cet appareil a déjà enregistré 50 paramétrages : supprimez-en avant d\'en ajouter.');
+      }
       if (meme && !estAdmin && str(meme.id_appareil) !== app) throw err('Le nom « ' + nom + ' » est déjà utilisé par un autre participant. Choisissez un autre nom.');
       var ligne = { id: meme ? str(meme.id) : 'P' + Date.now().toString(36) + Math.floor(Math.random() * 1e4).toString(36), horodatage: store.now(), nom: nom, auteur: auteur,
         id_appareil: app, description: str(req.description), contenu: contenu };
@@ -652,7 +676,7 @@ var Logic = (function () {
   }
   function supprimerParametrage(store, req) {
     var id = str(req.id), app = str(req.id_appareil), estAdmin = false;
-    try { verifierAdmin(store, req); estAdmin = true; } catch (e) { estAdmin = false; }
+    estAdmin = cleAdminValide(store, req);
     return store.withLock(function () {
       var rows = store.read('Parametrages');
       var cible = rows.filter(function (r) { return str(r.id) === id; })[0];
@@ -670,21 +694,46 @@ var Logic = (function () {
     verifier: verifier, initialiser: initialiser, sauverConfig: sauverConfig, sauverIndicateurs: sauverIndicateurs,
     importerDonnees: importerDonnees, piloterVote: piloterVote, sauverRetenus: sauverRetenus,
     sauverMethodes: sauverMethodes, sauverPoids: sauverPoids, genererFormules: genererFormules, listeVotes: listeVotes,
-    enregistrerParametrage: enregistrerParametrage, supprimerParametrage: supprimerParametrage
+    enregistrerParametrage: enregistrerParametrage, supprimerParametrage: supprimerParametrage,
+    acces: function () { return { ok: true }; }
   };
-  var PUBLIQUES = { etat: 1, voter: 1, proposerMethode: 1, donnees: 1, enregistrerParametrage: 1, supprimerParametrage: 1 };
+  var PUBLIQUES = { acces: 1, etat: 1, voter: 1, proposerMethode: 1, donnees: 1, enregistrerParametrage: 1, supprimerParametrage: 1 };
+
+  function limiterTailles(req) {
+    var LIM = { nom: 80, id_appareil: 80, nom_parametrage: 100, description: 500, commentaire: 500, cle: 200, code: 60 };
+    for (var k in req) {
+      var v = req[k];
+      if (typeof v === 'string' && v.length > (LIM[k] || 2000)) throw err('Champ « ' + k + ' » trop long.');
+    }
+  }
+  function verifierCodeAtelier(store, req) {
+    var code = str((store.getConfig() || {}).code_atelier);
+    if (!code || cleAdminValide(store, req)) return;
+    if (store.bloque && store.bloque('code')) { var e0 = err('Trop d\'essais de code d\'atelier incorrects : réessayez dans 15 minutes.'); e0.code_requis = true; throw e0; }
+    if (!egaux(str(req.code), code)) {
+      if (str(req.code) && store.echec) store.echec('code');
+      var e = err(str(req.code) ? 'Code d\'atelier incorrect.' : 'Cet atelier est protégé : saisissez le code d\'atelier donné par l\'organisateur.');
+      e.code_requis = true; throw e;
+    }
+  }
 
   function traiter(store, req) {
     req = req || {};
+    delete req._adminOk;
     var f = ACTIONS[req.action];
     try {
       if (!f) throw err('Action inconnue : ' + req.action);
+      limiterTailles(req);
+      if (!PUBLIQUES[req.action]) verifierAdmin(store, req); // toute action non publique exige la clé
+      else verifierCodeAtelier(store, req);
       var r = f(store, req);
       r = r || {};
       r.ok = r.ok !== false;
       return r;
     } catch (e) {
-      return { ok: false, erreur: e.utilisateur ? e.message : ('Erreur interne : ' + (e && e.message ? e.message : e)) };
+      var rep = { ok: false, erreur: e.utilisateur ? e.message : ('Erreur interne : ' + (e && e.message ? e.message : e)) };
+      if (e && e.code_requis) rep.code_requis = true;
+      return rep;
     }
   }
 
@@ -778,7 +827,7 @@ var Logic = (function () {
 
   return {
     Noms: Noms, SCHEMA: SCHEMA, CONFIG_DEFAUT: CONFIG_DEFAUT, CONFIG_DESCRIPTION: CONFIG_DESCRIPTION, METHODES: METHODES,
-    PUBLIQUES: PUBLIQUES, traiter: traiter, config: config
+    PUBLIQUES: PUBLIQUES, traiter: traiter, limiterTailles: limiterTailles, config: config
   };
 })();
 if (typeof module !== 'undefined') module.exports = Logic;
