@@ -12,7 +12,7 @@ var App = (function () {
     fiche: null, timer: null, sigEtat: '', sigDonnees: '', geo: null
   };
   A.estAdmin = A.mode === 'admin';
-  var VERSION_UI = '1.6.0';
+  var VERSION_UI = '1.7.0';
   A.versionUI = VERSION_UI;
 
   // ------------------------------------------------------------------ utilitaires
@@ -117,7 +117,7 @@ var App = (function () {
   function alerteVersion() {
     var z = document.getElementById('alerte-version');
     // Code.gs minimal requis par cette page (à relever seulement quand le backend change)
-    var BACKEND_MIN = '1.6.0';
+    var BACKEND_MIN = '1.7.0';
     var num = function (v) { return String(v || '0').split('.').map(Number).reduce(function (s, x) { return s * 1000 + (x || 0); }, 0); };
     var ok = !A.estAdmin || Api.estDemo() || (A.versionBackend && num(A.versionBackend) >= num(BACKEND_MIN));
     if (ok) { if (z) z.remove(); return; }

@@ -108,10 +108,11 @@
       d.valeurs.forEach(function (v) { compte[v[1]] = (compte[v[1]] || 0) + 1; if (v[2] === null) manq[v[1]] = (manq[v[1]] || 0) + 1; });
       var comps = e.composantes.map(function (c) { return Object.assign({}, c); });
       var inds = e.indicateurs.map(function (i) { return Object.assign({}, i); });
+      var modifie = false;
       var rendre = function () {
         var h = '<div class="carte"><h2>Composantes</h2><div class="table-wrap"><table class="t"><thead><tr><th>Code</th><th>Nom affiché</th><th>Couleur</th><th></th></tr></thead><tbody>' +
           comps.map(function (c, k) { return '<tr><td><input type="text" data-cc="' + k + '" data-f="id" value="' + esc(c.id) + '"></td><td><input type="text" data-cc="' + k + '" data-f="nom" value="' + esc(c.nom) + '"></td><td><input type="color" data-cc="' + k + '" data-f="couleur" value="' + esc(c.couleur || '#1b6ca8') + '"></td><td><button class="btn petit danger" data-supc="' + k + '">Supprimer</button></td></tr>'; }).join('') +
-          '</tbody></table></div><div class="actions" style="margin-top:8px"><button class="btn petit" id="aj-c">+ Composante</button></div></div>';
+          '</tbody></table></div><div class="actions" style="margin-top:8px"><button class="btn petit" id="aj-c">+ Composante</button><button class="btn primaire petit" id="enr-c">Enregistrer les composantes</button></div>' + (modifie ? '<p class="small" style="color:var(--alerte)">⚠ Modifications non enregistrées dans le Google Sheet : cliquez sur « Enregistrer ».</p>' : '') + '</div>';
         h += '<div class="carte"><h2>Indicateurs (' + inds.length + ')</h2><p class="small muted">Code unique, composante, libellé, orientation (Effectif / Équité / Les deux), unité, sens (+ : plus la valeur est élevée, plus le district est prioritaire ; − : l\'inverse) et source. Un indicateur inactif n\'est pas proposé au vote.</p>' +
           '<div class="table-wrap"><table class="t"><thead><tr><th>Code</th><th>Composante</th><th class="wrap">Libellé</th><th>Orientation</th><th>Unité</th><th>Sens</th><th class="wrap">Source</th><th>Actif</th><th class="n">Valeurs</th><th></th></tr></thead><tbody>' +
           inds.map(function (i, k) {
@@ -143,11 +144,18 @@
         brancher();
       };
       var brancher = function () {
-        $$('[data-cc]', m).forEach(function (x) { x.oninput = function () { comps[x.dataset.cc][x.dataset.f] = x.value; }; });
+        $$('[data-cc]', m).forEach(function (x) { x.oninput = function () { var c = comps[x.dataset.cc]; if (x.dataset.f === 'id') { var anc = c.id; inds.forEach(function (i) { if (i.composante === anc) i.composante = x.value; }); } c[x.dataset.f] = x.value; modifie = true; }; });
         $$('[data-ii]', m).forEach(function (x) { x.onchange = x.oninput = function () { inds[x.dataset.ii][x.dataset.f] = x.type === 'checkbox' ? x.checked : x.value; }; });
         $$('[data-supc]', m).forEach(function (b) { b.onclick = function () { var c = comps[b.dataset.supc]; if (inds.some(function (i) { return i.composante === c.id; })) return toast('Composante utilisée par des indicateurs.', 'erreur'); comps.splice(b.dataset.supc, 1); rendre(); }; });
         $$('[data-supi]', m).forEach(function (b) { b.onclick = function () { inds.splice(b.dataset.supi, 1); rendre(); }; });
-        $('#aj-c').onclick = function () { comps.push({ id: 'Nouvelle composante', nom: 'Nouvelle composante', couleur: '#5b6b2f' }); rendre(); };
+        $('#aj-c').onclick = function () {
+          var n = 1, id = 'Composante ' + (comps.length + 1);
+          while (comps.some(function (c) { return c.id === id; })) id = 'Composante ' + (comps.length + 1) + '-' + (++n);
+          comps.push({ id: id, nom: id, couleur: '#5b6b2f' }); modifie = true; rendre();
+          var x = $('[data-cc="' + (comps.length - 1) + '"][data-f="nom"]'); if (x) { x.focus(); x.select(); }
+          toast('Composante ajoutée : renommez-la, puis cliquez sur « Enregistrer les composantes ».', 'ok');
+        };
+        $('#enr-c').onclick = function () { $('#enr-i').click(); };
         $('#aj-i').onclick = function () { var n = inds.length + 1; var id; do { id = 'I' + (n < 10 ? '0' : '') + n; n++; } while (inds.some(function (i) { return i.id === id; })); inds.push({ id: id, composante: comps[0] ? comps[0].id : '', libelle: '', type: '', unite: '', sens: '+', source: '', actif: true }); rendre(); };
         $('#masse-go').onclick = function () {
           var n = 0, err = [], couleurs = ['#1b6ca8', '#b5541c', '#2f7d4f', '#7a4fa0', '#a8326e', '#5b6b2f', '#0f7c8c', '#8c6d0f'];
@@ -167,6 +175,11 @@
           toast(n + ' indicateur(s) ajouté(s) ou mis à jour' + (err.length ? ' ; lignes ignorées (code, composante ou libellé manquant) : ' + err.join(', ') : '') + '. Cliquez sur « Enregistrer ».', err.length ? 'erreur' : 'ok');
         };
         $('#enr-i').onclick = function () {
+          var vusC = {}, pbC = '';
+          comps.forEach(function (c) { c.id = String(c.id || '').trim(); c.nom = String(c.nom || '').trim() || c.id; if (!c.id) pbC = 'Une composante n\'a pas de code.'; else if (vusC[c.id]) pbC = 'Code de composante en double : « ' + c.id + ' ».'; vusC[c.id] = 1; });
+          if (pbC) return toast(pbC, 'erreur');
+          var orph = inds.filter(function (i) { return !vusC[i.composante]; }).map(function (i) { return i.id; });
+          if (orph.length) return toast('Indicateurs rattachés à une composante inexistante : ' + orph.join(', ') + '. Choisissez leur composante dans le tableau.', 'erreur');
           var payload = inds.map(function (i) { return { id: i.id, composante: i.composante, libelle: i.libelle, type: i.type, unite: i.unite, sens: i.sens, source: i.source, actif: !!i.actif }; });
           adm('sauverIndicateurs', { composantes: comps, indicateurs: payload }, this).then(function () { toast('Enregistré dans le Google Sheet.', 'ok'); recharger(); });
         };
@@ -295,7 +308,7 @@
           (fige ? (cfg.tour_actif < cfg.nb_tours ? '<button class="btn primaire" data-op="tour_suivant">▶ Ouvrir le tour ' + (cfg.tour_actif + 1) + '</button>' : '') :
             '<button class="btn succes" data-op="ouvrir">▶ Ouvrir le vote du tour ' + cfg.tour_actif + '</button>' + (r.nb_bulletins ? '<button class="btn" data-op="fermer_tour">Figer le tour ' + cfg.tour_actif + '</button>' : ''))) +
         '<button class="btn" data-op="clore">🔒 Clôturer définitivement</button>') +
-      '<button class="btn danger" data-op="reinitialiser">Réinitialiser les votes…</button></div>' +
+      '<button class="btn danger" data-op="reinitialiser">Réinitialiser les votes…</button><button class="btn danger" id="effacer-tests">🧹 Effacer les données de test…</button></div>' +
       '<p class="small muted" style="margin-top:10px">Fermer un tour fige son classement (feuille <i>Resultats_figes</i>). En tirage sans remise, l\'indicateur arrivé en tête de chaque composante (ex aequo compris) est retiré des listes du tour suivant. ' +
       'La clôture fige le dernier tour et le classement final.</p></div></div>';
     h += '<div id="res-admin"></div><div class="carte"><h2>Participants et bulletins</h2><div id="participants" class="small muted">Chargement…</div></div>';
@@ -309,6 +322,27 @@
       if (sup) c.code_atelier = ''; else if (nc) c.code_atelier = nc;
       if (sup) Api.definirCode(''); else if (nc) Api.definirCode(nc);
       adm('sauverConfig', { config: c }, this).then(function () { toast('Paramètres enregistrés.', 'ok'); recharger(); });
+    };
+    $('#effacer-tests').onclick = function () {
+      var bt = this;
+      A.modale('<h2>Effacer les données de test</h2><p class="small">Cochez ce qui doit être effacé du Google Sheet. Les <b>indicateurs, composantes, données des districts, modes de classement et poids ne sont pas touchés</b>.</p>' +
+        '<label class="switch"><input type="checkbox" id="ef-votes" checked> Votes et résultats figés (le vote repart au tour 1, fermé)</label>' +
+        '<label class="switch"><input type="checkbox" id="ef-props" checked> Propositions de méthodes des participants</label>' +
+        '<label class="switch"><input type="checkbox" id="ef-par" checked> Paramétrages enregistrés et feuille « Resultats_tests »</label>' +
+        '<label class="switch"><input type="checkbox" id="ef-jour"> Journal des actions</label>' +
+        '<p class="small" style="color:var(--danger)">Effacement définitif : faites d\'abord une copie du Google Sheet si besoin (Fichier › Créer une copie).</p>' +
+        '<label class="champ"><span>Tapez EFFACER pour confirmer</span><input type="text" id="ef-conf" autocomplete="off"></label>' +
+        '<div class="actions" style="justify-content:flex-end"><button class="btn" data-fermer>Annuler</button><button class="btn danger plein" id="ef-go">Effacer</button></div>',
+        function (v, fermer) {
+          $('#ef-go', v).onclick = function () {
+            var q = { votes: $('#ef-votes', v).checked, propositions: $('#ef-props', v).checked, parametrages: $('#ef-par', v).checked, journal: $('#ef-jour', v).checked };
+            var conf = $('#ef-conf', v).value.trim();
+            if (conf !== 'EFFACER') return toast('Tapez EFFACER (en majuscules) pour confirmer.', 'erreur');
+            if (!q.votes && !q.propositions && !q.parametrages && !q.journal) return toast('Cochez au moins un élément à effacer.', 'erreur');
+            fermer();
+            adm('effacerTests', { quoi: q, confirmation: conf }, bt).then(function (r) { toast('Effacé : ' + r.efface.join(', ') + '.', 'ok'); recharger(); }, function (e) { toast(e.message, 'erreur'); });
+          };
+        });
     };
     $$('[data-op]', m).forEach(function (b) {
       b.onclick = function () {

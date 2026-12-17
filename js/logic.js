@@ -689,13 +689,34 @@ var Logic = (function () {
     });
   }
 
+  // effacement des données de test (n'affecte ni les indicateurs, ni les données des districts, ni les méthodes et poids)
+  function effacerTests(store, req) {
+    verifierAdmin(store, req);
+    if (str(req.confirmation) !== 'EFFACER') throw err('Confirmation manquante : tapez EFFACER.');
+    var o = req.quoi || {}, fait = [];
+    return store.withLock(function () {
+      if (o.votes) {
+        store.write('Votes', []); store.write('Resultats_figes', []);
+        store.setConfig({ tour_actif: 1, vote_ouvert: 'NON', votes_clos: 'NON', maj: store.now() });
+        fait.push('votes et résultats figés (retour au tour 1)');
+      }
+      if (o.propositions) { store.write('Propositions_methodes', []); fait.push('propositions de méthodes'); }
+      if (o.parametrages) { store.write('Parametrages', []); store.write('Resultats_tests', []); fait.push('paramétrages enregistrés et résultats des tests'); }
+      if (o.journal) { store.write('Journal', []); fait.push('journal'); }
+      if (!fait.length) throw err('Cochez au moins un élément à effacer.');
+      journal(store, 'effacement', 'Effacé : ' + fait.join(', '));
+      return { ok: true, efface: fait };
+    });
+  }
+
   var ACTIONS = {
     etat: etat, voter: voter, proposerMethode: proposerMethode, donnees: donnees,
     verifier: verifier, initialiser: initialiser, sauverConfig: sauverConfig, sauverIndicateurs: sauverIndicateurs,
     importerDonnees: importerDonnees, piloterVote: piloterVote, sauverRetenus: sauverRetenus,
     sauverMethodes: sauverMethodes, sauverPoids: sauverPoids, genererFormules: genererFormules, listeVotes: listeVotes,
     enregistrerParametrage: enregistrerParametrage, supprimerParametrage: supprimerParametrage,
-    acces: function () { return { ok: true }; }
+    acces: function () { return { ok: true }; },
+    effacerTests: effacerTests
   };
   var PUBLIQUES = { acces: 1, etat: 1, voter: 1, proposerMethode: 1, donnees: 1, enregistrerParametrage: 1, supprimerParametrage: 1 };
 
