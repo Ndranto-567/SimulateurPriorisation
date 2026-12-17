@@ -12,7 +12,7 @@ var App = (function () {
     fiche: null, timer: null, sigEtat: '', sigDonnees: '', geo: null
   };
   A.estAdmin = A.mode === 'admin';
-  var VERSION_UI = '1.3.5';
+  var VERSION_UI = '1.5.0';
   A.versionUI = VERSION_UI;
 
   // ------------------------------------------------------------------ utilitaires
@@ -69,8 +69,32 @@ var App = (function () {
   function retenus() { return (A.etat.indicateurs || []).filter(function (i) { return i.retenu; }); }
   function couleur(cid) { return comp(cid).couleur || '#1b6ca8'; }
 
+  // ---- cache local : révision des données renvoyée par Code.gs ; on ne relit les feuilles que si elle a changé
+  var CACHE_MAX_MS = 10 * 60 * 1000; // relecture complète de sécurité au moins toutes les 10 min
+  function cleCache(t) { return 'pev_cache_' + t + '_' + Api.url(); }
+  function lireCache(t) {
+    if (!Api.url() || Api.estDemo()) return null;
+    try { var c = JSON.parse(localStorage.getItem(cleCache(t)) || 'null'); return c && c.v && c.v.revision ? c : null; } catch (x) { return null; }
+  }
+  function ecrireCache(t, v) {
+    if (!v || !v.revision || Api.estDemo()) return;
+    try { localStorage.setItem(cleCache(t), JSON.stringify({ t: Date.now(), v: v })); } catch (x) { try { localStorage.removeItem(cleCache(t)); } catch (y) { /* plein */ } }
+  }
+  A.tc = { etat: 0, donnees: 0 };
+  function revConnue(t, actuel) {
+    if (!actuel || !actuel.revision) return '';
+    if (!A.tc[t]) { var c = lireCache(t); A.tc[t] = c && c.v.revision === actuel.revision ? c.t : 0; }
+    return Date.now() - A.tc[t] < CACHE_MAX_MS ? actuel.revision : '';
+  }
+  A.revision = function () { return (A.etat && A.etat.revision) || ''; };
+
   function chargerEtat() {
-    return Api.appeler('etat', { id_appareil: Api.idAppareil() }).then(function (e) {
+    if (!A.etat) { var ce = lireCache('etat'); if (ce) A.etat = ce.v; }
+    var connue = revConnue('etat', A.etat);
+    return Api.appeler('etat', { id_appareil: Api.idAppareil(), rev_connue: connue }).then(function (e) {
+      if (e.inchange && A.etat) { A.versionBackend = e.version_backend || A.versionBackend; alerteVersion(); return false; }
+      if (e.revision) A.tc.etat = Date.now();
+      ecrireCache('etat', e);
       var sig = JSON.stringify([e.config, e.composantes, e.indicateurs, e.resultats, e.appareil]);
       var change = sig !== A.sigEtat;
       A.versionBackend = e.version_backend || '';
@@ -83,7 +107,7 @@ var App = (function () {
   function alerteVersion() {
     var z = document.getElementById('alerte-version');
     // Code.gs minimal requis par cette page (à relever seulement quand le backend change)
-    var BACKEND_MIN = '1.3.4';
+    var BACKEND_MIN = '1.5.0';
     var num = function (v) { return String(v || '0').split('.').map(Number).reduce(function (s, x) { return s * 1000 + (x || 0); }, 0); };
     var ok = !A.estAdmin || Api.estDemo() || (A.versionBackend && num(A.versionBackend) >= num(BACKEND_MIN));
     if (ok) { if (z) z.remove(); return; }
@@ -94,7 +118,14 @@ var App = (function () {
   }
   function chargerDonnees(force) {
     if (A.donnees && !force) return Promise.resolve(A.donnees);
-    return Api.appeler('donnees', { tous: true }).then(function (d) { A.donnees = d; return d; });
+    if (!A.donnees) { var cd = lireCache('donnees'); if (cd) A.donnees = cd.v; }
+    // « force » = vérifier auprès du serveur ; les feuilles ne sont relues que si la révision a changé
+    var connue = force === 'complet' ? '' : revConnue('donnees', A.donnees);
+    return Api.appeler('donnees', { tous: true, rev_connue: connue }).then(function (d) {
+      if (d.inchange && A.donnees) return A.donnees;
+      if (d.revision) A.tc.donnees = Date.now();
+      A.donnees = d; ecrireCache('donnees', d); return d;
+    });
   }
 
   function demarrerSuivi() {
@@ -432,6 +463,7 @@ var App = (function () {
   // ------------------------------------------------------------------ 3. méthodes de classement
   var TEXTE_METHODES = {
     percentile: { f: 'score = 100 × (nb de districts de valeur strictement inférieure) ÷ (nb de districts renseignés − 1)', p: ['Méthode du classeur actuel (PERCENTRANK)', 'Insensible aux valeurs extrêmes', 'Toujours entre 0 et 100'], c: ['Ignore l\'ampleur des écarts entre districts'] },
+    valeur: { f: 'ordre décroissant (sens « plus élevé = plus prioritaire ») : score = 100 × valeur ÷ max ; ordre croissant (sens « plus faible = plus prioritaire ») : score = 100 × (max − valeur) ÷ max', p: ['Classement direct par la valeur brute, sans transformation statistique', 'Garde les proportions réelles (un district à 2× la valeur a un score 2× plus élevé)', 'Le zéro garde son sens (0 = aucun)'], c: ['Une valeur extrême écrase les autres districts', 'Si l\'indicateur a des valeurs négatives, on applique min-max'] },
     minmax: { f: 'score = 100 × (valeur − min) ÷ (max − min)', p: ['Conserve les écarts réels entre districts'], c: ['Une valeur extrême écrase les autres districts'] },
     zscore: { f: 'z = (valeur − moyenne) ÷ écart-type ; score = 100 × Φ(z) (loi normale)', p: ['Mesure l\'écart à la moyenne nationale', 'Comparable entre indicateurs'], c: ['Suppose une distribution à peu près symétrique'] },
     seuils: { f: 'paramètre « 50;80 » : score = 100 × (nb de seuils atteints) ÷ (nb de seuils)', p: ['Lisible : seuils programmatiques (ex. couverture < 80 %)', 'Indépendant des autres districts'], c: ['Les seuils doivent être fixés en plénière', 'Pas de distinction à l\'intérieur d\'une classe'] },
@@ -576,6 +608,11 @@ var App = (function () {
     if (!sim) h += '<div class="bandeau info small"><span class="ico">ℹ️</span><div>Le tableau de bord affiche le <b>paramétrage officiel</b> enregistré dans le Google Sheet (indicateurs retenus, modes de classement, poids, k). ' +
       'Il change quand ce paramétrage change' + (A.estAdmin ? ' (onglets « Indicateurs retenus », « Modes de classement », « Poids », ou « Appliquer » dans le Simulateur)' : '') + ' ; il se met à jour automatiquement. Pour tester d\'autres choix sans rien modifier, utilisez le <b>Simulateur</b>.' +
       ' <button class="btn petit" id="actualiser">↻ Actualiser</button></div></div>';
+    var memesPoids = inds.every(function (i) { return Math.abs((Number(i.poids_effectif) || 0) - (Number(i.poids_equite) || 0)) < 1e-9; });
+    var memesP1 = res.lignes.every(function (l) { return (l.classe_effectif === 'Priorité 1') === (l.classe_equite === 'Priorité 1'); });
+    if (memesPoids) h += '<div class="bandeau alerte"><span class="ico">⚖️</span><div><b>Les poids « orienté effectif » et « orienté équité » sont identiques</b> pour chaque indicateur : les deux scores sont donc égaux et les quatre scénarios donnent les <b>mêmes districts Priorité 1</b>. ' +
+      'Pour que les scénarios se distinguent, donnez des poids différents aux deux systèmes' + (sim ? ' (pondération « par composante » ou poids par indicateur)' : (A.estAdmin ? ' dans l\'onglet « Poids »' : '')) + '.</div></div>';
+    else if (memesP1) h += '<div class="bandeau info small"><span class="ico">ℹ️</span><div>Avec ces poids, les districts Priorité 1 sont <b>les mêmes</b> en effectif et en équité : union et noyau robuste donnent donc les mêmes Priorité 1 (seuls les rangs et les Priorité 2 diffèrent).</div></div>';
     h += '<div class="carte"><div class="actions" style="justify-content:space-between"><div class="segment" id="seg">' +
       SCENARIOS.map(function (s) { return '<button data-s="' + s.id + '" class="' + (A.tb.scenario === s.id ? 'actif' : '') + '">' + s.nom + '</button>'; }).join('') +
       '</div><span class="small muted">Priorité 1 : score ≥ moyenne + ' + fmt(res.stats.k, 2) + ' × écart-type ; Priorité 2 : score ≥ moyenne. Union : P1 si P1 en effectif <b>ou</b> en équité. Noyau robuste : P1 si P1 en effectif <b>et</b> en équité.</span>' +
@@ -643,7 +680,7 @@ var App = (function () {
       z.innerHTML = meilleursParScenario(res, d);
       $$('[data-voir]', z).forEach(function (b) { b.onclick = function () { A.tb.scenario = b.dataset.voir; A.tb.tri = 'rang'; A.tb.sens = 1; rendreTableau(m, sim); }; });
     };
-    if ($('#actualiser')) $('#actualiser').onclick = function () { vueTableau(m); };
+    if ($('#actualiser')) $('#actualiser').onclick = function () { var b = this; occupe(b, chargerEtat().then(function () { return chargerDonnees('complet'); })).then(function () { rendreTableau(m); toast('Données relues dans le Google Sheet.', 'ok'); }).catch(function (e) { toast(e.message, 'erreur'); }); };
     if ($('#regen')) $('#regen').onclick = function () { appel('genererFormules', { cle: A.cleAdmin ? A.cleAdmin() : '' }, this).then(function (r) { var sx = r && r.calculs && r.calculs.syntaxe; toast(sx === 'echec' ? 'Feuille « Calculs » régénérée, mais Google refuse encore les formules : copiez le bloc Diagnostic.' : 'Feuille « Calculs » régénérée' + (sx === 'regional' ? ' (formules écrites en syntaxe française « ; »).' : '.'), sx === 'echec' ? 'erreur' : 'ok'); A.donnees = null; vueTableau(m); }).catch(function () { }); };
     if (A.geo) brancherCarte(parNom, k);
   }
@@ -748,7 +785,7 @@ var App = (function () {
 
   // ------------------------------------------------------------------ 6. simulateur
   A.sim = null;
-  var METH_GLOBALES = [['indicateur', 'Méthode arrêtée pour chaque indicateur'], ['percentile', 'Rang percentile (tous)'], ['minmax', 'Min-max (tous)'], ['zscore', 'Score z (tous)'], ['quantiles:4', 'Quartiles (tous)'], ['quantiles:5', 'Quintiles (tous)']];
+  var METH_GLOBALES = [['indicateur', 'Méthode arrêtée pour chaque indicateur'], ['percentile', 'Rang percentile (tous)'], ['minmax', 'Min-max (tous)'], ['valeur', 'Valeur absolue (tous)'], ['zscore', 'Score z (tous)'], ['quantiles:4', 'Quartiles (tous)'], ['quantiles:5', 'Quintiles (tous)']];
   function initSim() {
     if (A.sim) return;
     var axes = {};

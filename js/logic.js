@@ -21,6 +21,7 @@ var Logic = (function () {
     Indicateurs: ['id', 'composante', 'libelle', 'type', 'unite', 'sens', 'source', 'actif', 'retenu',
       'methode', 'parametre', 'poids_effectif', 'poids_equite', 'ordre'],
     Districts: ['region', 'district', 'code_carte'],
+    Alias_districts: ['alias', 'district', 'ajoute_le'],
     Donnees: ['district', 'indicateur', 'valeur', 'periode', 'source'],
     Votes: ['horodatage', 'id_bulletin', 'tour', 'id_appareil', 'nom', 'composante', 'indicateur', 'nature'],
     Resultats_figes: ['tour', 'composante', 'indicateur', 'voix', 'rang', 'gagnant', 'horodatage'],
@@ -73,7 +74,8 @@ var Logic = (function () {
     minmax: { nom: 'Normalisation min-max', param: false },
     zscore: { nom: 'Score z (loi normale)', param: false },
     seuils: { nom: 'Seuils fixes', param: true },
-    quantiles: { nom: 'Classes de quantiles', param: true }
+    quantiles: { nom: 'Classes de quantiles', param: true },
+    valeur: { nom: 'Valeur absolue (ordre croissant / décroissant)', param: false }
   };
 
   // ---------- utilitaires ----------
@@ -316,7 +318,8 @@ var Logic = (function () {
     var out = {
       config: cfg, indicateurs: inds, composantes: composantes(store),
       districts: store.read('Districts').map(function (d) { return { region: str(d.region), district: str(d.district), code_carte: str(d.code_carte) }; }),
-      valeurs: vals, propositions: propositions(store), parametrages: listeParametrages(store)
+      valeurs: vals, propositions: propositions(store), parametrages: listeParametrages(store),
+      alias_districts: store.read('Alias_districts').map(function (r) { return [str(r.alias), str(r.district)]; }).filter(function (x) { return x[0] && x[1]; })
     };
     if (store.lireCalculs) { try { out.calculs_sheet = store.lireCalculs(); } catch (e) { out.calculs_sheet = null; } }
     return out;
@@ -427,6 +430,17 @@ var Logic = (function () {
         store.write('Districts', exist);
       }
       vals.forEach(function (v) { if (!districts[str(v[0])]) inconnus[str(v[0])] = true; });
+      if (req.alias && req.alias.length) {
+        var dejaA = {};
+        store.read('Alias_districts').forEach(function (r) { dejaA[Noms.cle(r.alias)] = true; });
+        var nouveaux = [];
+        req.alias.forEach(function (x) {
+          var al = str(x[0]), di = str(x[1]), kk = Noms.cle(al);
+          if (!al || !districts[di] || !kk || dejaA[kk]) return;
+          dejaA[kk] = true; nouveaux.push({ alias: al, district: di, ajoute_le: store.now() });
+        });
+        if (nouveaux.length) { store.append('Alias_districts', nouveaux); journal(store, 'alias', nouveaux.length + ' correspondance(s) de noms de districts mémorisée(s)'); }
+      }
       if (Object.keys(inconnus).length) throw err('Districts inconnus : ' + Object.keys(inconnus).slice(0, 10).join(', ') + (Object.keys(inconnus).length > 10 ? '…' : '') + '. Vérifiez l\'orthographe ou ajoutez-les.');
       var cible = {};
       vals.forEach(function (v) { cible[str(v[1])] = true; });
@@ -674,8 +688,96 @@ var Logic = (function () {
     }
   }
 
+
+  // ---------- rapprochement des noms de districts (orthographes variables) ----------
+  var Noms = (function () {
+    var ROMAINS = { i: '1', ii: '2', iii: '3', iv: '4', v: '5', vi: '6', vii: '7', viii: '8' };
+    var VIDES = { district: 1, ds: 1, sanitaire: 1, sds: 1, de: 1, du: 1, d: 1, l: 1, la: 1, le: 1, des: 1 };
+    // points cardinaux : français ↔ malgache (variante proposée, jamais appliquée sans validation)
+    var CARDINAUX = { nord: 'avaratra', sud: 'atsimo', est: 'atsinanana', ouest: 'andrefana', centre: 'afovoany', avaratra: 'nord', atsimo: 'sud', atsinanana: 'est', andrefana: 'ouest', afovoany: 'centre' };
+    // anciens noms ou noms usuels de villes (variante proposée, jamais appliquée sans validation)
+    var SYNONYMES = { tulear: 'toliary', toliara: 'toliary', tamatave: 'toamasina', majunga: 'mahajanga', diego: 'antsiranana', diegosuarez: 'antsiranana',
+      tananarive: 'antananarivo', tana: 'antananarivo', fortdauphin: 'taolagnaro', tolagnaro: 'taolagnaro', fenoarivo: 'fenerive', fenerivo: 'fenerive',
+      nosyboraha: 'saintemarie', ilesaintemarie: 'saintemarie', ville: 'renivohitra' };
+    function sansAccents(s) { return String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, ''); }
+    function jetons(s) {
+      return sansAccents(s).toLowerCase().replace(/[’'`´\-_.,;:\/\\()\[\]"]+/g, ' ').split(/\s+/).filter(Boolean)
+        .map(function (t) { return ROMAINS[t] || t; }).filter(function (t) { return !VIDES[t]; });
+    }
+    function cle(s) { return jetons(s).join(''); }
+    function parties(nom) { // « Port-Berge (Boriziny-Vaovao) » → nom complet, partie hors parenthèses, partie entre parenthèses
+      var p = [nom], m = String(nom).match(/^(.*?)\((.*)\)\s*$/);
+      if (m) { p.push(m[1]); p.push(m[2]); }
+      return p;
+    }
+    function lev(a, b) {
+      if (a === b) return 0; if (!a.length) return b.length; if (!b.length) return a.length;
+      var prev = [], cur = [], i, j;
+      for (j = 0; j <= b.length; j++) prev[j] = j;
+      for (i = 1; i <= a.length; i++) {
+        cur = [i];
+        for (j = 1; j <= b.length; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a.charAt(i - 1) === b.charAt(j - 1) ? 0 : 1));
+        prev = cur;
+      }
+      return prev[b.length];
+    }
+    function sim(a, b) { var m = Math.max(a.length, b.length); return m ? 1 - lev(a, b) / m : 1; }
+    function variantes(s) {
+      var t = jetons(s), out = {};
+      var tr = function (f) { var v = t.map(f).join(''); if (v && v !== t.join('')) out[v] = 1; };
+      tr(function (x) { return CARDINAUX[x] || x; });
+      tr(function (x) { return SYNONYMES[x] || x; });
+      tr(function (x) { return SYNONYMES[x] || CARDINAUX[x] || x; });
+      var c = t.join(''); Object.keys(SYNONYMES).forEach(function (k) { if (c.indexOf(k) === 0 && k.length > 3) out[SYNONYMES[k] + c.slice(k.length)] = 1; });
+      return Object.keys(out);
+    }
+    /** Prépare l'index : districts [{district, region}], alias [[saisi, district]] */
+    function index(districts, alias) {
+      var ix = { exact: {}, cles: {}, alias: {}, liste: [] };
+      districts.forEach(function (d) {
+        ix.exact[String(d.district).toLowerCase()] = d.district;
+        parties(d.district).forEach(function (p) { var k = cle(p); if (!k) return; (ix.cles[k] = ix.cles[k] || {})[d.district] = 1; });
+        ix.liste.push({ district: d.district, region: d.region, cle: cle(d.district), cleRegion: cle(d.region) });
+      });
+      (alias || []).forEach(function (a) { var k = cle(a[0]); if (k) ix.alias[k] = a[1]; });
+      return ix;
+    }
+    /** Rapproche un nom saisi. niveau : exact | sur | alias (déjà validé) | suggestion (à valider) | aucun */
+    function rapprocher(ix, saisi, region) {
+      var s = String(saisi || '').trim();
+      if (!s) return { niveau: 'aucun' };
+      var ex = ix.exact[s.toLowerCase()];
+      if (ex) return { niveau: 'exact', district: ex };
+      var k = cle(s);
+      var c = ix.cles[k] ? Object.keys(ix.cles[k]) : [];
+      if (c.length === 1) return { niveau: 'sur', district: c[0], raison: 'mêmes lettres (accents, majuscules, tirets, espaces, chiffres romains)' };
+      if (ix.alias[k]) return { niveau: 'alias', district: ix.alias[k], raison: 'correspondance déjà validée' };
+      var kr = cle(region);
+      var parmi = function (noms) { if (noms.length < 2 || !kr) return noms; var f = noms.filter(function (n) { return ix.liste.some(function (l) { return l.district === n && l.cleRegion === kr; }); }); return f.length ? f : noms; };
+      if (c.length > 1) { var cr = parmi(c); return { niveau: 'suggestion', district: cr[0], autres: cr.slice(1), raison: 'plusieurs districts possibles' }; }
+      var vs = variantes(s);
+      for (var i = 0; i < vs.length; i++) {
+        var cv = ix.cles[vs[i]] ? parmi(Object.keys(ix.cles[vs[i]])) : [];
+        if (cv.length) return { niveau: 'suggestion', district: cv[0], raison: 'nom traduit ou ancien nom' };
+      }
+      if (k.length >= 5) { // nom incomplet : « Manakara » pour « Manakara Atsimo », « Boriziny » pour « Port-Berge (Boriziny-Vaovao) »
+        var pre = parmi(ix.liste.filter(function (l) { return parties(l.district).some(function (p) { return cle(p).indexOf(k) === 0; }); }).map(function (l) { return l.district; }));
+        if (pre.length) return { niveau: 'suggestion', district: pre[0], autres: pre.slice(1, 3), raison: pre.length > 1 ? 'nom incomplet : plusieurs districts possibles' : 'nom incomplet' };
+      }
+      var best = ix.liste.map(function (l) {
+        var sc = sim(k, l.cle);
+        parties(l.district).slice(1).forEach(function (p) { sc = Math.max(sc, sim(k, cle(p))); });
+        if (kr && l.cleRegion === kr) sc += 0.03; // la région départage les noms proches
+        return { district: l.district, score: sc };
+      }).sort(function (a, b) { return b.score - a.score; });
+      if (best.length && best[0].score >= 0.7) return { niveau: 'suggestion', district: best[0].district, score: Math.min(1, best[0].score), autres: best.slice(1, 3).filter(function (b) { return b.score >= 0.7; }).map(function (b) { return b.district; }), raison: 'orthographe proche (' + Math.round(100 * Math.min(1, best[0].score)) + ' %)' };
+      return { niveau: 'aucun' };
+    }
+    return { cle: cle, index: index, rapprocher: rapprocher, similarite: sim };
+  })();
+
   return {
-    SCHEMA: SCHEMA, CONFIG_DEFAUT: CONFIG_DEFAUT, CONFIG_DESCRIPTION: CONFIG_DESCRIPTION, METHODES: METHODES,
+    Noms: Noms, SCHEMA: SCHEMA, CONFIG_DEFAUT: CONFIG_DEFAUT, CONFIG_DESCRIPTION: CONFIG_DESCRIPTION, METHODES: METHODES,
     PUBLIQUES: PUBLIQUES, traiter: traiter, config: config
   };
 })();

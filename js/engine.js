@@ -88,6 +88,11 @@ var Engine = (function () {
           if (neg) pr = 1 - pr;
           var cls = Math.min(k, 1 + Math.floor(round9(k * pr)));
           return 100 * (cls - 1) / (k - 1);
+        case 'valeur':
+          // classement direct par la valeur brute ; score proportionnel à la valeur (0 = aucun, 100 = valeur maximale)
+          if (mn < 0) { if (mx === mn) return 50; return neg ? 100 * (mx - x) / (mx - mn) : 100 * (x - mn) / (mx - mn); }
+          if (!(mx > 0)) return 50;
+          return neg ? 100 * (mx - x) / mx : 100 * x / mx;
         default: // percentile
           var p = 100 * percentrank(sorted, x);
           return neg ? 100 - p : p;

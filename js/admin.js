@@ -116,8 +116,9 @@
           '<b>Code ; Composante ; Libellé ; Orientation (Effectif, Équité ou Les deux) ; Unité ; Sens (+ ou −) ; Source</b>. Seuls les trois premiers sont obligatoires. Une composante inconnue est créée ; un code existant est mis à jour. ' +
           'Pensez ensuite à « Enregistrer », puis à importer les valeurs par district ci-dessous.</p><textarea id="masse-txt" placeholder="I21&#9;Vaccination&#9;Nb d\'enfants non vaccinés VPI1&#9;Effectif&#9;enfants&#9;+&#9;DHIS2 2025"></textarea>' +
           '<div class="actions" style="margin-top:8px"><button class="btn" id="masse-go">Ajouter au tableau</button></div></details></div>';
-        h += '<div class="carte"><h2>Données par district</h2><p class="small muted">Deux formats, copiés depuis Excel ou Google Sheets (tabulation ou point-virgule ; virgule décimale acceptée) :<br>• <b>un indicateur</b> : deux colonnes <b>District</b> et <b>Valeur</b>, pour l\'indicateur choisi dans la liste ;<br>• <b>plusieurs indicateurs</b> : un tableau dont la 1<sup>re</sup> ligne est <b>District</b> suivi des <b>codes</b> des indicateurs (ex. District, I21, I22, …), une ligne par district (la liste est alors ignorée). ' +
-          'Une cellule vide = donnée manquante (jamais imputée). Les valeurs existantes des indicateurs importés sont <b>remplacées</b>. Districts connus : ' + d.districts.length + '.</p>' +
+        h += '<div class="carte"><h2>Données par district</h2><p class="small muted">Deux formats, copiés depuis Excel ou Google Sheets (tabulation ou point-virgule ; virgule décimale acceptée) :<br>• <b>un indicateur</b> : deux colonnes <b>District</b> et <b>Valeur</b>, pour l\'indicateur choisi dans la liste ;<br>• <b>plusieurs indicateurs</b> : un tableau dont la 1<sup>re</sup> ligne est <b>District</b> suivi des <b>codes</b> des indicateurs (ex. District, I21, I22, …), une ligne par district (la liste est alors ignorée) ; le fichier produit par « Exporter » peut être réimporté tel quel. ' +
+          'Une colonne <b>Région</b> peut être ajoutée (elle aide à départager les noms proches). Une cellule vide = donnée manquante (jamais imputée). Les valeurs existantes des indicateurs importés sont <b>remplacées</b>. Districts connus : ' + d.districts.length + '.<br>' +
+          '<b>Noms de districts :</b> les écritures qui ne diffèrent que par les accents, majuscules, tirets, espaces ou chiffres romains (Antsirabe 1 = Antsirabe I) sont reconnues automatiquement ; les autres (Toliara, Tuléar, Amboasary Sud, fautes de frappe, noms incomplets) sont <b>proposées</b> et ne sont associées qu\'après votre accord, puis mémorisées (' + (d.alias_districts || []).length + ' correspondance(s) déjà validée(s)).</p>' +
           '<div class="grille g2"><div><label class="champ"><span>Indicateur</span><select id="imp-ind">' + e.indicateurs.map(function (i) { return '<option value="' + esc(i.id) + '">' + esc(i.id + ' – ' + i.libelle) + '</option>'; }).join('') + '</select></label>' +
           '<label class="champ"><span>Période / année (facultatif)</span><input type="text" id="imp-per" placeholder="ex. 2022-2026"></label>' +
           '<label class="champ"><span>Source (facultatif)</span><input type="text" id="imp-src" placeholder="ex. DHIS2, extraction du 10/12/2026"></label></div>' +
@@ -154,53 +155,90 @@
           var payload = inds.map(function (i) { return { id: i.id, composante: i.composante, libelle: i.libelle, type: i.type, unite: i.unite, sens: i.sens, source: i.source, actif: !!i.actif }; });
           adm('sauverIndicateurs', { composantes: comps, indicateurs: payload }, this).then(function () { toast('Enregistré dans le Google Sheet.', 'ok'); recharger(); });
         };
-        var lignes = null, codesImp = [];
+        var lignes = null, codesImp = [], aliasImp = [], choixNoms = {};
         $('#imp-ver').onclick = function () {
-          var connus = {}; d.districts.forEach(function (x) { connus[x.district.toLowerCase()] = x.district; });
+          var ixN = Logic.Noms.index(d.districts, d.alias_districts || []);
           var codes = {}; e.indicateurs.forEach(function (i) { codes[i.id.toLowerCase()] = i.id; });
-          var rows = $('#imp-txt').value.split(/\r?\n/).filter(function (l) { return l.trim(); }).map(function (l) { return l.split(/\t|;/).map(function (x) { return x.trim(); }); });
-          var ok = [], inconnus = [], invalides = [], codesInc = [];
-          var large = rows.length && rows[0].length >= 2 && /^district/i.test(rows[0][0]) && rows[0].slice(1).some(function (c) { return codes[c.toLowerCase()]; });
-          var cols;
+          var rows = $('#imp-txt').value.split(/\r?\n/).filter(function (l) { return l.trim(); }).map(function (l) { return l.split(/\t|;/).map(function (x) { return x.trim().replace(/^"(.*)"$/, '$1'); }); });
+          var ok = [], aConfirmer = [], invalides = [], codesInc = [], surs = [];
+          // en-tête : colonnes « Région » (facultative) et « District » à n'importe quelle position
+          var h0 = rows.length ? rows[0] : [], iD = -1, iR = -1;
+          h0.forEach(function (c, j) { if (iD < 0 && /^district/i.test(c)) iD = j; else if (iR < 0 && /^r[ée]gion/i.test(c)) iR = j; });
+          var entete = iD >= 0;
+          var large = entete && h0.some(function (c, j) { return j !== iD && j !== iR && codes[c.toLowerCase()]; });
+          var cols; // index de colonne → code indicateur
           if (large) {
-            cols = rows[0].slice(1).map(function (c) { var v = codes[c.toLowerCase()]; if (!v && c) codesInc.push(c); return v; });
-            rows = rows.slice(1);
+            cols = h0.map(function (c, j) { if (j === iD || j === iR || !c) return null; var v = codes[c.toLowerCase()]; if (!v) codesInc.push(c); return v || null; });
           } else {
-            cols = [$('#imp-ind').value];
-            rows = rows.filter(function (p) { return !/^district$/i.test(p[0]); });
+            if (!entete) { iD = 0; iR = -1; }
+            cols = h0.map(function () { return null; });
+            var iV = 0; while (iV === iD || iV === iR) iV++;
+            if (!entete) cols = [null, $('#imp-ind').value]; else cols[iV] = $('#imp-ind').value;
           }
+          if (entete) rows = rows.slice(1);
           codesImp = cols.filter(Boolean);
-          rows.forEach(function (p, n) {
-            var vrai = connus[(p[0] || '').toLowerCase()];
-            if (!vrai) { inconnus.push(p[0]); return; }
+          aliasImp = [];
+          var vusSaisis = {};
+          rows.forEach(function (p) {
+            var saisi = p[iD] || '', reg = iR >= 0 ? p[iR] : '';
+            var r = Logic.Noms.rapprocher(ixN, saisi, reg), kc = Logic.Noms.cle(saisi), vrai = null;
+            if (r.niveau === 'exact' || r.niveau === 'sur' || r.niveau === 'alias') { vrai = r.district; if (r.niveau !== 'exact') surs.push([saisi, r.district, r.niveau]); }
+            else if (choixNoms[kc] === '__ignorer__') return;
+            else if (choixNoms[kc]) { vrai = choixNoms[kc]; aliasImp.push([saisi, vrai]); }
+            else { if (!vusSaisis[kc]) aConfirmer.push({ saisi: saisi, region: reg, r: r }); vusSaisis[kc] = 1; return; }
             cols.forEach(function (id, j) {
               if (!id) return;
-              var brut = (p[j + 1] || '').replace(/\s/g, '').replace(',', '.');
+              var brut = (p[j] || '').replace(/\s/g, '').replace(',', '.');
               if (brut === '') { ok.push([vrai, id, null]); return; }
               var v = Number(brut);
-              if (!isFinite(v)) { invalides.push(vrai + ' / ' + id + ' : « ' + p[j + 1] + ' »'); return; }
+              if (!isFinite(v)) { invalides.push(vrai + ' / ' + id + ' : « ' + p[j] + ' »'); return; }
               ok.push([vrai, id, v]);
             });
           });
           var vus = {}, dvus = {}, doublons = [];
           ok.forEach(function (x) { var k = x[0] + '|' + x[1]; if (vus[k]) doublons.push(x[0]); vus[k] = 1; dvus[x[0]] = 1; });
           var absents = d.districts.filter(function (x) { return !dvus[x.district]; }).map(function (x) { return x.district; });
-          lignes = (inconnus.length || invalides.length || doublons.length || codesInc.length || !ok.length) ? null : ok;
+          lignes = (aConfirmer.length || invalides.length || doublons.length || codesInc.length || !ok.length) ? null : ok;
           $('#imp-go').disabled = !lignes;
+          var tous = d.districts.map(function (x) { return x.district; }).sort(function (a, b) { return a.localeCompare(b, 'fr'); });
+          var tabConf = aConfirmer.length ? '<div class="carte" style="margin-top:8px"><h4 style="margin-top:0">Noms de districts à confirmer (' + aConfirmer.length + ')</h4>' +
+            '<p class="small muted">Aucun nom n\'est associé sans votre accord. Choisissez le district correspondant (★ = suggestion) ou « Ignorer ». Les choix validés sont mémorisés dans la feuille « Alias_districts » et reconnus automatiquement aux prochains imports.</p>' +
+            '<div class="actions" style="margin-bottom:6px"><button class="btn petit" id="noms-sugg">Accepter toutes les suggestions ★</button></div>' +
+            '<div class="table-wrap" style="max-height:360px"><table class="t"><thead><tr><th>Nom saisi</th><th>Région saisie</th><th>District correspondant</th><th>Motif</th></tr></thead><tbody>' +
+            aConfirmer.map(function (x, n) {
+              var sug = x.r.district ? [x.r.district].concat(x.r.autres || []) : [];
+              return '<tr><td><b>' + esc(x.saisi) + '</b></td><td>' + esc(x.region) + '</td><td><select data-nom="' + n + '"><option value="">— à choisir —</option>' +
+                sug.map(function (s2) { return '<option value="' + esc(s2) + '">★ ' + esc(s2) + '</option>'; }).join('') +
+                '<option value="__ignorer__">Ignorer cette ligne</option><optgroup label="Tous les districts">' + tous.map(function (t) { return '<option value="' + esc(t) + '">' + esc(t) + '</option>'; }).join('') + '</optgroup></select></td>' +
+                '<td class="small muted">' + esc(x.r.niveau === 'aucun' ? 'aucun district proche' : x.r.raison || '') + '</td></tr>';
+            }).join('') + '</tbody></table></div></div>' : '';
           $('#imp-res').innerHTML = '<div class="bandeau ' + (lignes ? 'ok' : 'danger') + ' small"><span class="ico">' + (lignes ? '✅' : '⚠️') + '</span><div>' +
             (large ? 'Tableau à plusieurs indicateurs : ' + esc(codesImp.join(', ')) + '.<br>' : 'Indicateur ' + esc(codesImp[0]) + '.<br>') +
             ok.length + ' valeur(s) reconnue(s) dont ' + ok.filter(function (x) { return x[2] === null; }).length + ' vide(s).' +
+            (surs.length ? '<br>' + surs.length + ' nom(s) reconnu(s) automatiquement malgré une écriture différente <details style="display:inline"><summary class="small">voir</summary>' + esc(surs.map(function (x) { return x[0] + ' → ' + x[1] + (x[2] === 'alias' ? ' (déjà validé)' : ''); }).join(' ; ')) + '</details>' : '') +
+            (aliasImp.length ? '<br>' + aliasImp.length + ' correspondance(s) choisie(s) par vous, mémorisée(s) à l\'import.' : '') +
+            (aConfirmer.length ? '<br><b>' + aConfirmer.length + ' nom(s) de district à confirmer</b> (tableau ci-dessous).' : '') +
             (codesInc.length ? '<br><b>Codes d\'indicateurs inconnus</b> (créez-les d\'abord dans le tableau des indicateurs) : ' + esc(codesInc.join(', ')) : '') +
-            (inconnus.length ? '<br><b>Districts inconnus</b> (corrigez l\'orthographe) : ' + esc(inconnus.join(', ')) : '') +
             (invalides.length ? '<br><b>Valeurs non numériques</b> : ' + esc(invalides.slice(0, 20).join(' ; ')) + (invalides.length > 20 ? '…' : '') : '') +
-            (doublons.length ? '<br><b>Districts en double</b> : ' + esc(doublons.join(', ')) : '') +
-            (absents.length ? '<br>Districts sans ligne (resteront manquants) : ' + absents.length + (absents.length <= 15 ? ' (' + esc(absents.join(', ')) + ')' : '') : '') + '</div></div>';
+            (doublons.length ? '<br><b>Districts en double</b> (deux lignes désignent le même district) : ' + esc(doublons.join(', ')) : '') +
+            (absents.length ? '<br>Districts sans ligne (resteront manquants) : ' + absents.length + (absents.length <= 15 ? ' (' + esc(absents.join(', ')) + ')' : '') : '') + '</div></div>' + tabConf;
+          var verifier = $('#imp-ver').onclick;
+          $$('[data-nom]').forEach(function (sel) {
+            sel.onchange = function () { var x = aConfirmer[Number(sel.dataset.nom)]; if (sel.value) choixNoms[Logic.Noms.cle(x.saisi)] = sel.value; verifier(); };
+          });
+          if ($('#noms-sugg')) $('#noms-sugg').onclick = function () {
+            var n = 0; aConfirmer.forEach(function (x) { if (x.r.district) { choixNoms[Logic.Noms.cle(x.saisi)] = x.r.district; n++; } });
+            if (!n) return toast('Aucune suggestion disponible : choisissez les districts dans la liste.', 'erreur');
+            verifier();
+          };
         };
+        $('#imp-txt').addEventListener('input', function () { lignes = null; $('#imp-go').disabled = true; });
         $('#imp-go').onclick = function () {
           if (!lignes) return;
-          A.confirmer('Importer les données', '<p>Les valeurs de <b>' + esc(codesImp.join(', ')) + '</b> seront remplacées par ' + lignes.length + ' valeur(s).</p>', 'Importer').then(function () {
-            adm('importerDonnees', { valeurs: lignes, remplacer_indicateurs: codesImp, periode: $('#imp-per').value, source: $('#imp-src').value }, $('#imp-go'))
-              .then(function () { toast('Données importées.', 'ok'); recharger(); });
+          A.confirmer('Importer les données', '<p>Les valeurs de <b>' + esc(codesImp.join(', ')) + '</b> seront remplacées par ' + lignes.length + ' valeur(s).</p>' +
+            (aliasImp.length ? '<p class="small">' + aliasImp.length + ' correspondance(s) de noms validée(s) seront mémorisées : ' + esc(aliasImp.map(function (x) { return x[0] + ' → ' + x[1]; }).join(' ; ')) + '</p>' : ''), 'Importer').then(function () {
+            adm('importerDonnees', { valeurs: lignes, remplacer_indicateurs: codesImp, periode: $('#imp-per').value, source: $('#imp-src').value, alias: aliasImp }, $('#imp-go'))
+              .then(function () { toast('Données importées.', 'ok'); choixNoms = {}; recharger(); });
           });
         };
         $('#exp').onclick = function () {
