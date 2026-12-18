@@ -9,7 +9,37 @@
   var CLE = 'pev_admin_cle';
   function cle() { return Api.estDemo() ? 'demo' : (sessionStorage.getItem(CLE) || localStorage.getItem(CLE) || ''); }
   A.cleAdmin = cle;
-  function adm(action, params, btn) { return A.appel(action, Object.assign({ cle: cle() }, params || {}), btn); }
+  // Chaque enregistrement renvoie les versions des feuilles connues de la page : en cas de conflit (le Google Sheet a été
+  // modifié entre-temps par quelqu'un d'autre ou à la main), on propose de recharger ou d'enregistrer quand même.
+  function adm(action, params, btn) {
+    var p = Object.assign({ cle: cle() }, params || {});
+    if (A.versionsVue && p.versions_connues === undefined) p.versions_connues = A.versionsVue;
+    return A.appel(action, p, btn).then(function (r) {
+      majVersions(r);
+      return r;
+    }, function (e) {
+      if (!e.conflit) throw e;
+      return new Promise(function (ok, ko) {
+        var d = e.conflit.derniere;
+        A.modale('<h2>⚠ Conflit d\'écriture</h2><p>Le Google Sheet a été modifié <b>depuis l\'ouverture de cette page</b> (feuille ' + esc(e.conflit.feuilles.join(', ')) + '), par un autre administrateur ou directement dans le classeur. <b>Rien n\'a été enregistré.</b></p>' +
+          (d ? '<p class="small">Dernière action enregistrée : <b>' + esc(d.action) + '</b> le ' + esc(d.horodatage) + (d.detail ? '<br><span class="muted">' + esc(d.detail) + '</span>' : '') + '</p>' : '') +
+          '<ul class="small"><li><b>Recharger</b> : affiche la version à jour ; vos modifications non enregistrées sur cette page sont perdues.</li><li><b>Enregistrer quand même</b> : vos choix remplacent ceux de l\'autre personne sur les éléments que vous enregistrez.</li></ul>' +
+          '<div class="actions" style="justify-content:flex-end"><button class="btn" id="cf-annuler">Annuler</button><button class="btn" id="cf-recharger">↻ Recharger</button><button class="btn danger" id="cf-forcer">Enregistrer quand même</button></div>', function (v, fermer) {
+          $('#cf-annuler', v).onclick = function () { fermer(); }; // la suite (message de succès) n'est pas exécutée
+          $('#cf-recharger', v).onclick = function () { fermer(); A.donnees = null; recharger(); };
+          $('#cf-forcer', v).onclick = function () { fermer(); p.forcer = true; A.appel(action, p, btn).then(function (r) { majVersions(r); ok(r); }, ko); };
+        });
+      });
+    });
+  }
+  // après un enregistrement réussi, les versions renvoyées deviennent la référence (vue courante et état mémorisé)
+  function majVersions(r) {
+    if (!r || !r.versions) return;
+    A.versionsVue = JSON.parse(JSON.stringify(r.versions));
+    if (A.etat) A.etat.versions = JSON.parse(JSON.stringify(r.versions));
+  }
+  // après le démarrage : préchargement des données en arrière-plan (les onglets s'ouvrent ensuite sans attente)
+  A.apresDemarrage = function () { if (Api.url() && !Api.estDemo()) A.chargerDonnees(true).catch(function () { }); };
   function recharger(vue) { return A.chargerEtat().then(function () { A.donnees = null; A.aller(vue || A.vue); }); }
 
   // ---------------------------------------------------------------- 0. connexion
@@ -35,12 +65,13 @@
       h += '<div class="carte"><h2>Initialisation du classeur</h2>' + (A.etat.initialise ?
         '<div class="bandeau ok"><span class="ico">✅</span><div>Classeur initialisé : ' + A.etat.composantes.length + ' composantes, ' + A.etat.indicateurs.length + ' indicateurs.</div></div>' :
         '<div class="bandeau alerte"><span class="ico">⏳</span><div>Classeur vide : créez les feuilles et chargez les données de départ.</div></div>') +
-        '<p class="small">Les <b>données de départ</b> sont celles du classeur <i>Donnees_Gavi_6.0_complet1.xlsx</i> (feuille « Indicateurs scénarios », 15/12/2026) : 20 indicateurs répartis en 4 composantes (Vaccination, Surveillance, Logistique, Qualité des données) et leurs valeurs pour 115 districts (11 valeurs manquantes, laissées vides).</p>' +
+        '<p class="small">Les <b>données de départ</b> sont celles du classeur <i>Donnees_Gavi_6.0_complet1.xlsx</i> (feuille « Indicateurs scénarios », 15/12/2026)  et « PEV districts » : 22 indicateurs répartis en 5 composantes (Vaccination, Surveillance, Logistique, Qualité des données, Gouvernance et financement) et leurs valeurs pour 115 districts (12 valeurs manquantes, laissées vides).</p>' +
         '<div class="actions"><button class="btn" id="init-vide">Créer / vérifier les feuilles</button><button class="btn primaire" id="init-seed">' + (A.etat.initialise ? 'Remplacer par les données de départ…' : 'Créer les feuilles et charger les données de départ') + '</button></div></div>';
       h += '<div class="carte"><h2>Traçabilité : données sources et calcul des indicateurs</h2>' +
         '<p class="small">Écrit dans le Google Sheet les <b>données sources</b> des 20 indicateurs de départ (doses DHIS2, cibles, zéro dose, cVDPV, rougeole, ECV, agrégats de dispersion, avec la cellule d\'origine du classeur Excel) et leur <b>recalcul par formules</b>. Six feuilles : ' +
         '<code>Sources_parametres</code>, <code>Sources_annuelles</code>, <code>Sources_districts</code>, <code>Calcul_indicateurs</code>, <code>Controle_sources</code> (comparaison avec Donnees) et <code>Methodes_sources</code> (formules expliquées). ' +
         'Les feuilles de l\'application ne sont pas modifiées. Relancer remplace ces six feuilles.</p>' +
+        '<label class="switch small" style="margin:6px 0"><input type="checkbox" id="maj-ind" checked> Ajouter ou mettre à jour les indicateurs calculés depuis les sources : <b>Présence d\'appui des PTF</b> (Gouvernance et financement) et <b>Continuité : taux d\'abandon Penta1→Penta3 (recalcul DHIS2 - ECV)</b> (Vaccination) ; le taux d\'abandon actuel est renommé « (données administratives) ». Les autres indicateurs, poids et votes ne changent pas.</label>' +
         '<div class="actions"><button class="btn primaire" id="ecr-sources"' + (url === 'demo' ? ' disabled title="Nécessite le Google Sheet"' : '') + '>📑 Écrire les données sources et leur calcul</button></div><div id="sources-res"></div></div>';
       h += '<div class="carte"><h2>Lien et code QR des participants (téléphones, tablettes)</h2>' +
         '<label class="champ"><span>Adresse publique de la page participants (index.html hébergée, ex. GitHub Pages)</span><input type="url" id="pub" value="' + esc(public_) + '" placeholder="https://…/index.html"></label>' +
@@ -80,13 +111,13 @@
       charger.then(function () {
         if (!window.PEV_SOURCES) throw new Error('Données sources absentes (data/sources.js).');
         toast('Écriture des six feuilles en cours (environ 30 secondes)…', 'info');
-        return adm('ecrireSources', { sources: window.PEV_SOURCES }, bt);
+        return adm('ecrireSources', { sources: window.PEV_SOURCES, maj_indicateurs: $('#maj-ind') ? $('#maj-ind').checked : false }, bt);
       }).then(function (r) {
         var c = r.controle || {}, ech = (r.echec || []).length, nb = function (x) { return (typeof x === 'number' && isFinite(x)) ? x : '?'; };
         $('#sources-res').innerHTML = '<div class="bandeau ' + (ech ? 'danger' : (c.differents ? 'alerte' : 'ok')) + ' small"><span class="ico">' + (ech ? '⚠️' : '✅') + '</span><div>' +
           (ech ? '<b>Formules refusées par Google dans : ' + esc(r.echec.join(', ')) + '.</b> Envoyez-moi une capture de la feuille concernée. ' : '<b>Six feuilles écrites</b> (' + r.lignes.annuelles + ' lignes district × année, ' + r.lignes.districts + ' districts). ') +
-          'Contrôle : <b>' + nb(c.ok) + '</b> valeurs identiques à Donnees, <b>' + nb(c.differents) + '</b> différentes, <b>' + nb(c.manquants) + '</b> manquantes (non imputées). Détail : feuille <code>Controle_sources</code>.</div></div>';
-        toast('Données sources écrites.', 'ok');
+          (r.indicateurs ? 'Indicateurs : ' + esc(r.indicateurs.faits.join(', ')) + (r.indicateurs.renommes.length ? ' ; renommé : ' + esc(r.indicateurs.renommes.join(', ')) : '') + ' (' + r.indicateurs.valeurs + ' valeurs' + (r.indicateurs.districts_inconnus.length ? ', districts inconnus ignorés : ' + esc(r.indicateurs.districts_inconnus.join(', ')) : '') + '). ' : '') + 'Contrôle : <b>' + nb(c.ok) + '</b> valeurs identiques à Donnees, <b>' + nb(c.differents) + '</b> différentes, <b>' + nb(c.manquants) + '</b> manquantes (non imputées). Détail : feuille <code>Controle_sources</code>.</div></div>';
+        toast('Données sources écrites.', 'ok'); if (r.indicateurs) A.chargerEtat().then(function () { A.donnees = null; });
       }, function (e) { toast(e.message, 'erreur'); });
     };
     if ($('#init-seed')) $('#init-seed').onclick = function () {
@@ -152,10 +183,10 @@
           inds.map(function (i, k) {
             return '<tr><td><input type="text" data-ii="' + k + '" data-f="id" value="' + esc(i.id) + '" style="width:70px"></td>' +
               '<td><select data-ii="' + k + '" data-f="composante">' + comps.map(function (c) { return '<option' + (c.id === i.composante ? ' selected' : '') + ' value="' + esc(c.id) + '">' + esc(c.nom) + '</option>'; }).join('') + '</select></td>' +
-              '<td class="wrap"><input type="text" data-ii="' + k + '" data-f="libelle" value="' + esc(i.libelle) + '" style="min-width:280px"></td>' +
+              '<td class="wrap"><input type="text" data-ii="' + k + '" data-f="libelle" value="' + esc(i.libelle) + '" title="' + esc(i.libelle) + '" style="min-width:280px"></td>' +
               '<td><select data-ii="' + k + '" data-f="type">' + ['Effectif', 'Équité', 'Les deux', ''].map(function (t) { return '<option' + (t === i.type ? ' selected' : '') + '>' + t + '</option>'; }).join('') + '</select></td>' +
               '<td><input type="text" data-ii="' + k + '" data-f="unite" value="' + esc(i.unite) + '" style="width:130px"></td>' +
-              '<td><select data-ii="' + k + '" data-f="sens"><option value="+"' + (i.sens !== '-' ? ' selected' : '') + '>+</option><option value="-"' + (i.sens === '-' ? ' selected' : '') + '>−</option></select></td>' +
+              '<td><button type="button" class="btn petit sens-btn" data-sens="' + k + '" title="Cliquer pour inverser le sens" style="white-space:nowrap;font-weight:600;' + (i.sens === '-' ? 'color:#b5541c;border-color:#b5541c' : 'color:#2f7d4f;border-color:#2f7d4f') + '">' + (i.sens === '-' ? '<span style="font-size:1.25em">↓</span> faible = prioritaire' : '<span style="font-size:1.25em">↑</span> élevé = prioritaire') + '</button></td>' +
               '<td class="wrap"><input type="text" data-ii="' + k + '" data-f="source" value="' + esc(i.source) + '" style="min-width:220px"></td>' +
               '<td class="center"><input type="checkbox" data-ii="' + k + '" data-f="actif"' + (i.actif ? ' checked' : '') + '></td>' +
               '<td class="n">' + (compte[i.id] || 0) + (manq[i.id] ? ' <span class="etiq rouge" title="valeurs manquantes">' + manq[i.id] + ' vides</span>' : '') + '</td>' +
@@ -180,7 +211,8 @@
       var brancher = function () {
         $$('[data-cc]', m).forEach(function (x) { x.oninput = function () { var c = comps[x.dataset.cc]; if (x.dataset.f === 'id') { var anc = c.id; inds.forEach(function (i) { if (i.composante === anc) i.composante = x.value; }); } c[x.dataset.f] = x.value; modifie = true; }; });
         $$('[data-ii]', m).forEach(function (x) { x.onchange = x.oninput = function () { inds[x.dataset.ii][x.dataset.f] = x.type === 'checkbox' ? x.checked : x.value; }; });
-        $$('[data-supc]', m).forEach(function (b) { b.onclick = function () { var c = comps[b.dataset.supc]; if (inds.some(function (i) { return i.composante === c.id; })) return toast('Composante utilisée par des indicateurs.', 'erreur'); comps.splice(b.dataset.supc, 1); rendre(); }; });
+        $$('[data-sens]', m).forEach(function (b) { b.onclick = function () { var i = inds[b.dataset.sens]; i.sens = i.sens === '-' ? '+' : '-'; modifie = true; rendre(); toast('Sens de ' + i.id + ' inversé : cliquez sur « Enregistrer » pour le garder.', 'ok'); }; });
+    $$('[data-supc]', m).forEach(function (b) { b.onclick = function () { var c = comps[b.dataset.supc]; if (inds.some(function (i) { return i.composante === c.id; })) return toast('Composante utilisée par des indicateurs.', 'erreur'); comps.splice(b.dataset.supc, 1); rendre(); }; });
         $$('[data-supi]', m).forEach(function (b) { b.onclick = function () { inds.splice(b.dataset.supi, 1); rendre(); }; });
         $('#aj-c').onclick = function () {
           var n = 1, id = 'Composante ' + (comps.length + 1);

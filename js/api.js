@@ -49,7 +49,22 @@ var Api = (function () {
   }
   function estDemo() { return url() === 'demo'; }
 
-  function appeler(action, params) {
+  // Nouvel essai automatique : « serveur occupé » (rien n'a été écrit, verrou non obtenu) pour toute action ;
+  // coupure réseau seulement pour les lectures et le vote (renvoyé avec le même identifiant, donc jamais compté deux fois).
+  var SURS = { etat: 1, donnees: 1, acces: 1 };
+  function appeler(action, params, essai) {
+    essai = essai || 0;
+    var rejouer = function (e) {
+      var sur = SURS[action] || (action === 'voter' && params && params.id_requete);
+      if (essai < 3 && (e.occupe || (e.reseau && sur))) {
+        var attente = 1500 * Math.pow(2, essai) + Math.floor(Math.random() * 1000);
+        return new Promise(function (ok) { setTimeout(ok, attente); }).then(function () { return appeler(action, params, essai + 1); });
+      }
+      throw e;
+    };
+    return appelerUneFois(action, params).catch(rejouer);
+  }
+  function appelerUneFois(action, params) {
     var req = Object.assign({ action: action }, params || {});
     if (req.code === undefined && localStorage.getItem('pev_code')) req.code = localStorage.getItem('pev_code');
     // page administrateur : la clé (envoyée dans le corps POST, jamais dans l'adresse) ouvre aussi l'accès quand un code d'atelier est actif
@@ -60,7 +75,7 @@ var Api = (function () {
       return new Promise(function (ok, ko) {
         setTimeout(function () {
           var r = Logic.traiter(new LocalStore(), JSON.parse(JSON.stringify(req)));
-          if (r.ok) ok(r); else ko(new Error(r.erreur));
+          if (r.ok) ok(r); else { var e1 = new Error(r.erreur); if (r.conflit) e1.conflit = r.conflit; ko(e1); }
         }, 120);
       });
     }
@@ -75,15 +90,18 @@ var Api = (function () {
         try { r = JSON.parse(t); } catch (e) {
           throw new Error("Réponse inattendue du serveur. Vérifiez que la Web App est déployée avec l'accès « Tout le monde ».");
         }
-        if (!r.ok) { var er = new Error(r.erreur || 'Erreur inconnue.'); if (r.code_requis) er.codeRequis = true; throw er; }
+        if (!r.ok) { var er = new Error(r.erreur || 'Erreur inconnue.'); if (r.code_requis) er.codeRequis = true; if (r.conflit) er.conflit = r.conflit; if (r.occupe) er.occupe = true; throw er; }
+        if (ecouteur) { try { ecouteur(r); } catch (x) { /* ignoré */ } }
         return r;
       }, function (e) {
-        if (e && e.name === 'TypeError') throw new Error('Connexion impossible au serveur (réseau ou lien incorrect).');
+        if (e && e.name === 'TypeError') { var en = new Error('Connexion impossible au serveur (réseau ou lien incorrect).'); en.reseau = true; throw en; }
         throw e;
       });
   }
 
+  var ecouteur = null; // appelé avec chaque réponse réussie du serveur (révision des données)
   return {
+    surReponse: function (f) { ecouteur = f; },
     appeler: appeler, url: url, urlConfig: urlConfig, urlValide: urlValide, estDemo: estDemo, idAppareil: idAppareil,
     definirUrl: function (u) { u = (u || '').trim(); if (u && !urlValide(u)) throw new Error('Lien invalide : il doit s\'agir de l\'URL de la Web App Google Apps Script (https://script.google.com/macros/s/…/exec).'); localStorage.setItem(CLE_URL, u); },
     oublierUrl: function () { localStorage.removeItem(CLE_URL); },

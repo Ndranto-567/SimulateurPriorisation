@@ -12,7 +12,7 @@ var App = (function () {
     fiche: null, timer: null, sigEtat: '', sigDonnees: '', geo: null
   };
   A.estAdmin = A.mode === 'admin';
-  var VERSION_UI = '1.8.0';
+  var VERSION_UI = '1.9.2';
   A.versionUI = VERSION_UI;
 
   // ------------------------------------------------------------------ utilitaires
@@ -59,7 +59,7 @@ var App = (function () {
     return promesse.then(function (r) { btn.disabled = false; btn.innerHTML = txt; return r; }, function (e) { btn.disabled = false; btn.innerHTML = txt; throw e; });
   }
   function appel(action, params, btn) {
-    return occupe(btn, Api.appeler(action, params)).catch(function (e) { if (e.codeRequis) demanderCode(e.message); else toast(e.message, 'erreur'); throw e; });
+    return occupe(btn, Api.appeler(action, params)).catch(function (e) { if (e.codeRequis) demanderCode(e.message); else if (!e.conflit) toast(e.message, 'erreur'); throw e; });
   }
   var codeOuvert = false;
   function demanderCode(msg) {
@@ -91,6 +91,13 @@ var App = (function () {
     try { localStorage.setItem(cleCache(t), JSON.stringify({ t: Date.now(), v: v })); } catch (x) { try { localStorage.removeItem(cleCache(t)); } catch (y) { /* plein */ } }
   }
   A.tc = { etat: 0, donnees: 0 };
+  // chaque réponse du serveur annonce la révision actuelle des données (état, votes, enregistrements…) :
+  // si elle est égale à celle des données en mémoire, inutile de les redemander
+  if (Api.surReponse) Api.surReponse(function (r) {
+    if (!r.revision_donnees) return;
+    if (A.revD && Number(r.revision_donnees) < Number(A.revD)) return; // réponse plus ancienne arrivée en retard
+    A.revD = String(r.revision_donnees); A.tEtatOk = Date.now();
+  });
   function revConnue(t, actuel) {
     if (!actuel || !actuel.revision) return '';
     if (!A.tc[t]) { var c = lireCache(t); A.tc[t] = c && c.v.revision === actuel.revision ? c.t : 0; }
@@ -102,6 +109,7 @@ var App = (function () {
     if (!A.etat) { var ce = lireCache('etat'); if (ce) A.etat = ce.v; }
     var connue = revConnue('etat', A.etat);
     return Api.appeler('etat', { id_appareil: Api.idAppareil(), rev_connue: connue }).then(function (e) {
+      // révision des données renvoyée avec l'état : permet d'éviter un appel « donnees » quand elles n'ont pas changé
       if (e.inchange && A.etat) { A.versionBackend = e.version_backend || A.versionBackend; alerteVersion(); return false; }
       if (e.revision) A.tc.etat = Date.now();
       ecrireCache('etat', e);
@@ -117,7 +125,7 @@ var App = (function () {
   function alerteVersion() {
     var z = document.getElementById('alerte-version');
     // Code.gs minimal requis par cette page (à relever seulement quand le backend change)
-    var BACKEND_MIN = '1.8.0';
+    var BACKEND_MIN = '1.9.2';
     var num = function (v) { return String(v || '0').split('.').map(Number).reduce(function (s, x) { return s * 1000 + (x || 0); }, 0); };
     var ok = !A.estAdmin || Api.estDemo() || (A.versionBackend && num(A.versionBackend) >= num(BACKEND_MIN));
     if (ok) { if (z) z.remove(); return; }
@@ -130,12 +138,17 @@ var App = (function () {
     if (A.donnees && !force) return Promise.resolve(A.donnees);
     if (!A.donnees) { var cd = lireCache('donnees'); if (cd) A.donnees = cd.v; }
     // « force » = vérifier auprès du serveur ; les feuilles ne sont relues que si la révision a changé
+    // l'état vient d'être vérifié et annonce la même révision des données : inutile d'interroger le serveur
+    if (force === true && A.donnees && A.revD && A.donnees.revision === A.revD && Date.now() - (A.tEtatOk || 0) < 30000) return Promise.resolve(A.donnees);
+    if (A.pDonnees && force !== 'complet') return A.pDonnees; // une demande est déjà en cours : on la partage
     var connue = force === 'complet' ? '' : revConnue('donnees', A.donnees);
-    return Api.appeler('donnees', { tous: true, rev_connue: connue }).then(function (d) {
+    var p = A.pDonnees = Api.appeler('donnees', { tous: true, rev_connue: connue }).then(function (d) {
+      A.pDonnees = null;
       if (d.inchange && A.donnees) return A.donnees;
       if (d.revision) A.tc.donnees = Date.now();
       A.donnees = d; ecrireCache('donnees', d); return d;
-    });
+    }, function (e) { A.pDonnees = null; throw e; });
+    return p;
   }
 
   function demarrerSuivi() {
@@ -194,6 +207,8 @@ var App = (function () {
       return;
     }
     window.scrollTo(0, 0);
+    // versions des feuilles au moment où la vue est affichée : renvoyées avec chaque enregistrement (détection des conflits)
+    A.versionsVue = A.etat && A.etat.versions ? JSON.parse(JSON.stringify(A.etat.versions)) : null;
     A.vues[id].rendu(m);
   }
 
@@ -245,7 +260,7 @@ var App = (function () {
 
   // ------------------------------------------------------------------ 1. fiche de vote
   // composantes soumises au vote : celles qui ont au moins un indicateur actif (une composante vide n'est ni affichée ni exigée)
-  function compsVote(e) { return e.composantes.filter(function (c) { return e.indicateurs.some(function (i) { return i.actif && i.composante === c.id; }); }); }
+  function compsVote(e) { return e.composantes.filter(function (c) { var ex = exclusDe(c.id); return e.indicateurs.some(function (i) { return i.actif && i.composante === c.id && ex[i.id] === undefined; }); }); }
   function compsVides(e) { return e.composantes.filter(function (c) { return compsVote(e).indexOf(c) < 0; }); }
   function initFiche() {
     var e = A.etat, t = e.config.tour_actif;
@@ -284,7 +299,7 @@ var App = (function () {
       (j.actif ? 'Vous pouvez aussi vous abstenir dans une composante : vous gagnez alors un <b>jeton</b> pour choisir un indicateur supplémentaire dans une autre composante. ' : '') +
       'Tirage <b>' + (cfg.mode_tirage === 'sans_remise' ? 'sans remise' : 'avec remise') + '</b>' +
       (cfg.mode_tirage === 'sans_remise' ? ' : les indicateurs retenus aux tours précédents ne sont plus proposés.' : ' : tous les indicateurs restent proposés à chaque tour.') + '</p>' +
-      (compsVides(e).length ? '<p class="small muted" style="margin:6px 0 0">Sans indicateur pour le moment, donc non soumise(s) au vote : ' + compsVides(e).map(function (c) { return esc(c.nom); }).join(', ') + '.</p>' : '') + '</div>';
+      (compsVides(e).length ? '<p class="small muted" style="margin:6px 0 0">Sans indicateur disponible à ce tour, donc non soumise(s) au vote : ' + compsVides(e).map(function (c) { return esc(c.nom); }).join(', ') + '.</p>' : '') + '</div>';
     if (j.actif) {
       var jt = '';
       for (var k = 0; k < j.total; k++) jt += '<span class="jeton' + (k < j.utilises ? ' vide' : '') + '" title="' + (k < j.utilises ? 'jeton utilisé' : 'jeton disponible') + '">★</span>';
@@ -407,7 +422,9 @@ var App = (function () {
       confirmer('Confirmer mon vote', '<p>Participant : <b>' + esc(Api.nom()) + '</b><br><span class="small muted">Appareil ' + esc(Api.idAppareil()) + ' · tour ' + e.config.tour_actif + '</span></p><table class="t"><tbody>' + lignes + '</tbody></table><p class="small muted">Un bulletin envoyé ne peut plus être modifié.</p>', 'Envoyer').then(function () {
         var bulletin = { composantes: {} };
         compsVote(e).forEach(function (c) { var f = A.fiche.comps[c.id]; bulletin.composantes[c.id] = { abstention: f.abst, choix: f.droite.slice() }; });
-        appel('voter', { tour: e.config.tour_actif, nom: Api.nom(), id_appareil: Api.idAppareil(), bulletin: bulletin }, $('#envoyer')).then(function () {
+        // identifiant du bulletin fixé avant l'envoi : un nouvel essai (réseau coupé, serveur occupé) ne crée jamais de doublon
+        if (!A.fiche.idReq) { A.fiche.idReq = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12); sauverFiche(); }
+        appel('voter', { tour: e.config.tour_actif, nom: Api.nom(), id_appareil: Api.idAppareil(), bulletin: bulletin, id_requete: A.fiche.idReq }, $('#envoyer')).then(function () {
           var mes = []; for (var k in A.fiche.comps) mes = mes.concat(A.fiche.comps[k].droite);
           localStorage.setItem('pev_mes_choix', JSON.stringify({ tour: e.config.tour_actif, api: Api.url(), ids: mes }));
           A.fiche = null; localStorage.removeItem('pev_fiche');
@@ -1051,7 +1068,7 @@ var App = (function () {
   enregistrerVue('poids', { titre: 'Poids', num: 4, rendu: vuePoids, suivi: function () { vuePoids($('#contenu')); } });
   enregistrerVue('tableau', { titre: 'Tableau de bord', num: 5, rendu: vueTableau, suivi: function () {
     // paramétrage officiel modifié (indicateurs retenus, méthodes, poids, k) : on recharge les données et on redessine
-    var m = $('#contenu'); Promise.all([chargerDonnees(true), chargerGeo().catch(function () { return null; })]).then(function () { if (A.vue === 'tableau') rendreTableau(m); });
+    var m = $('#contenu'), avant = A.donnees; Promise.all([chargerDonnees(true), chargerGeo().catch(function () { return null; })]).then(function () { if (A.vue === 'tableau' && A.donnees !== avant) rendreTableau(m); });
   } });
   enregistrerVue('simulation', { titre: 'Simulateur', num: 6, rendu: vueSimulation });
 
@@ -1077,7 +1094,25 @@ var App = (function () {
     majEntete();
     var cible = (location.hash || '').slice(1) || A.ordreVues[0];
     if (!Api.url()) return aller(A.estAdmin ? 'connexion' : cible);
+    // affichage immédiat depuis le cache local de l'appareil, puis vérification auprès du serveur en arrière-plan
+    if (!A.etat) { var ce = lireCache('etat'); if (ce) A.etat = ce.v; }
+    if (A.etat && A.etat.config && (A.estAdmin || Api.nom())) {
+      if (!A.donnees) { var cd = lireCache('donnees'); if (cd) A.donnees = cd.v; }
+      aller(cible);
+      chargerEtat().then(function (change) {
+        majEntete(); demarrerSuivi();
+        var v = A.vues[A.vue];
+        if (change) { if (v && v.suivi) v.suivi(); else if (!document.querySelector('.voile')) aller(A.vue); }
+        if (A.apresDemarrage) A.apresDemarrage();
+      }, function (e) {
+        demarrerSuivi();
+        if (e.codeRequis) { $('#contenu').innerHTML = '<div class="bandeau alerte"><span class="ico">🔑</span><div>' + esc(e.message) + '</div></div>'; return demanderCode(e.message); }
+        toast(e.message, 'erreur');
+      });
+      return;
+    }
     chargerEtat().then(function () {
+      if (A.apresDemarrage) setTimeout(A.apresDemarrage, 0);
       majEntete();
       demarrerSuivi();
       if (!A.estAdmin && !Api.nom()) demanderNom(true).then(function () { aller(cible); });

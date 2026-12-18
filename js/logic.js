@@ -257,20 +257,22 @@ var Logic = (function () {
       var parId = {};
       inds.forEach(function (i) { parId[i.id] = i; });
 
-      var deja = {};
+      var deja = {}, idReq = /^[A-Za-z0-9_-]{8,60}$/.test(str(req.id_requete)) ? 'B-' + str(req.id_requete) : '';
       store.read('Votes').forEach(function (v) {
         if (str(v.id_appareil) === app && num(v.tour, 0) === cfg.tour_actif) deja[str(v.id_bulletin)] = true;
       });
+      // même bulletin renvoyé (réponse perdue, nouvel essai automatique) : déjà enregistré, on ne le compte pas deux fois
+      if (idReq && deja[idReq]) return { ok: true, id_bulletin: idReq, deja_enregistre: true, restant: Math.max(0, cfg.votes_max_par_appareil - Object.keys(deja).length) };
       if (Object.keys(deja).length >= cfg.votes_max_par_appareil) {
         throw err('Nombre maximal de bulletins atteint pour cet appareil au tour ' + cfg.tour_actif + ' (' + cfg.votes_max_par_appareil + ').');
       }
 
       var b = (req.bulletin && req.bulletin.composantes) || {};
       var nbAbst = 0, nbSupp = 0, vus = {}, lignes = [];
-      var idB = 'B' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36);
+      var idB = idReq || ('B' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36));
       var h = store.now();
-      // une composante sans indicateur actif n'est pas soumise au vote (ni choix ni abstention exigés)
-      comps.filter(function (c) { return inds.some(function (i) { return i.actif && i.composante === c.id; }); }).forEach(function (c) {
+      // une composante sans indicateur actif disponible (vide, ou tous retirés en tirage sans remise) n'est pas soumise au vote
+      comps.filter(function (c) { return inds.some(function (i) { return i.actif && !exclus[i.id] && i.composante === c.id; }); }).forEach(function (c) {
         var e = b[c.id] || { abstention: false, choix: [] };
         var choix = (e.choix || []).map(str).filter(Boolean);
         if (e.abstention) {
@@ -412,6 +414,7 @@ var Logic = (function () {
       ids[str(i.id)] = true;
     });
     return store.withLock(function () {
+      verifierVersions(store, req, ['Composantes', 'Indicateurs']);
       if (comps) {
         store.write('Composantes', comps.map(function (c, k) { return { id: str(c.id), nom: str(c.nom) || str(c.id), ordre: k + 1, couleur: str(c.couleur) }; }));
       }
@@ -537,11 +540,28 @@ var Logic = (function () {
     store.write('Resultats_figes', autres.concat(lignes));
   }
 
+  // ---------- conflits d'écriture ----------
+  // req.versions_connues = versions des feuilles au moment où la page a chargé les données qu'elle renvoie.
+  // Si l'une des feuilles que l'action va réécrire a changé depuis (autre administrateur, modification manuelle),
+  // on refuse, sauf si l'utilisateur confirme (req.forcer).
+  function verifierVersions(store, req, tables) {
+    if (!store.versions || !req.versions_connues || req.forcer) return;
+    var v = store.versions() || {}, k = req.versions_connues, changees = [];
+    tables.forEach(function (t) { if (k[t] !== undefined && (Number(v[t]) || 0) !== (Number(k[t]) || 0)) changees.push(t); });
+    if (!changees.length) return;
+    var j = store.read('Journal'), der = j.length ? j[j.length - 1] : null;
+    var e = err('Conflit d\'écriture : la feuille ' + changees.join(', ') + ' a été modifiée depuis le chargement de cette page' +
+      (der ? ' (dernière action enregistrée : « ' + str(der.action) + ' » le ' + str(der.horodatage) + ')' : '') + '. Rien n\'a été enregistré.');
+    e.conflit = { feuilles: changees, derniere: der ? { horodatage: str(der.horodatage), action: str(der.action), detail: str(der.detail).slice(0, 160) } : null };
+    throw e;
+  }
+
   function sauverRetenus(store, req) {
     verifierAdmin(store, req);
     var ids = {};
     (req.retenus || []).forEach(function (id) { ids[str(id)] = true; });
     return store.withLock(function () {
+      verifierVersions(store, req, ['Indicateurs']);
       var rows = store.read('Indicateurs').map(function (r) { r.retenu = ids[str(r.id)] ? 'OUI' : 'NON'; return r; });
       store.write('Indicateurs', rows);
       journal(store, 'retenus', Object.keys(ids).join(', '));
@@ -570,6 +590,7 @@ var Logic = (function () {
       m[str(x.indicateur)] = x;
     });
     return store.withLock(function () {
+      verifierVersions(store, req, ['Indicateurs']);
       var rows = store.read('Indicateurs').map(function (r) {
         var x = m[str(r.id)];
         if (x) { r.methode = str(x.methode); r.parametre = str(x.parametre); if (x.sens) r.sens = x.sens === '-' ? '-' : '+'; }
@@ -593,6 +614,7 @@ var Logic = (function () {
     if (Math.abs(te - 100) > 0.01) throw err('Le total des poids « orienté effectif » vaut ' + Math.round(te * 100) / 100 + ' au lieu de 100.');
     if (Math.abs(tq - 100) > 0.01) throw err('Le total des poids « orienté équité » vaut ' + Math.round(tq * 100) / 100 + ' au lieu de 100.');
     return store.withLock(function () {
+      verifierVersions(store, req, ['Indicateurs']);
       var rows = store.read('Indicateurs').map(function (r) {
         var x = p[str(r.id)];
         if (x) { r.poids_effectif = x.e; r.poids_equite = x.q; } else if (oui(r.retenu)) { r.poids_effectif = 0; r.poids_equite = 0; }
@@ -718,10 +740,64 @@ var Logic = (function () {
     if (s.annuelles.length > 5000 || s.districts.length > 500 || s.indicateurs.length > 60) throw err('Données sources trop volumineuses.');
     if (!store.ecrireSources) throw err('Disponible seulement avec le Google Sheet (pas en mode démonstration).');
     return store.withLock(function () {
-      var r = store.ecrireSources(s);
+      var maj = req.maj_indicateurs && Array.isArray(s.nouveaux_indicateurs) ? majNouveauxIndicateurs(store, s) : null;
+      var r = store.ecrireSources(s, maj ? maj.ids : null);
       journal(store, 'sources', 'Données sources écrites (' + s.annuelles.length + ' lignes district × année, ' + s.districts.length + ' districts)');
-      r.ok = true; return r;
+      r.ok = true; r.indicateurs = maj; return r;
     });
+  }
+
+  // Ajoute ou met à jour les indicateurs calculés depuis les sources (ex. I21 appui des PTF, I22 abandon DHIS2-ECV),
+  // renomme l'indicateur d'origine si demandé, remplace leurs valeurs dans Donnees. Les autres indicateurs ne changent pas.
+  function majNouveauxIndicateurs(store, s) {
+    var norm = function (x) { return Noms.cle(str(x)); };
+    var comps = store.read('Composantes').filter(function (c) { return str(c.id); });
+    var rows = store.read('Indicateurs').filter(function (r) { return str(r.id); });
+    var ids = {}, faits = [], renommes = [];
+    (s.renommer || []).forEach(function (rn) {
+      rows.forEach(function (r) {
+        if (str(r.id) === str(rn.id) && str(r.libelle).indexOf(str(rn.suffixe).trim()) < 0) { r.libelle = str(r.libelle) + str(rn.suffixe); renommes.push(str(r.id)); }
+      });
+    });
+    s.nouveaux_indicateurs.forEach(function (def) {
+      // composante : retrouvée par code ou par nom (sans tenir compte des accents ni des majuscules), sinon créée
+      var c = comps.filter(function (x) { return norm(x.id) === norm(def.composante) || norm(x.nom) === norm(def.composante); })[0];
+      if (!c) { c = { id: str(def.composante), nom: str(def.composante), ordre: comps.length + 1, couleur: '#7a4fa0' }; comps.push(c); }
+      var ex = rows.filter(function (r) { return norm(r.libelle) === norm(def.libelle); })[0];
+      if (ex) {
+        ex.composante = c.id; ex.source = str(def.source); ex.unite = ex.unite || str(def.unite); ex.type = ex.type || str(def.type);
+        ids[def.cle] = str(ex.id); faits.push(str(ex.id) + ' (mis à jour)'); return;
+      }
+      var pris = {}; rows.forEach(function (r) { pris[str(r.id)] = true; });
+      var id = str(def.id), n = 21;
+      while (pris[id]) { id = 'I' + (n < 10 ? '0' : '') + n; n++; }
+      var nv = { id: id, composante: c.id, libelle: str(def.libelle), type: str(def.type), unite: str(def.unite), sens: def.sens === '-' ? '-' : '+', source: str(def.source),
+        actif: 'OUI', retenu: 'NON', methode: 'percentile', parametre: '', poids_effectif: 0, poids_equite: 0, ordre: 0 };
+      var pos = -1; rows.forEach(function (r, k) { if (def.apres && str(r.id) === str(def.apres)) pos = k; });
+      if (pos >= 0) rows.splice(pos + 1, 0, nv); else rows.push(nv);
+      ids[def.cle] = id; faits.push(id + ' (ajouté)');
+    });
+    rows.forEach(function (r, k) { r.ordre = k + 1; });
+    comps.forEach(function (c, k) { c.ordre = k + 1; });
+    store.write('Composantes', comps);
+    store.write('Indicateurs', rows);
+    // valeurs
+    var connus = {}; store.read('Districts').forEach(function (d) { connus[str(d.district)] = true; });
+    var cibles = {}; Object.keys(ids).forEach(function (k) { cibles[ids[k]] = true; });
+    var garde = store.read('Donnees').filter(function (d) { return !cibles[str(d.indicateur)]; });
+    var nb = 0, inconnus = {};
+    Object.keys(ids).forEach(function (cle) {
+      var def = s.nouveaux_indicateurs.filter(function (x) { return x.cle === cle; })[0];
+      ((s.nouvelles_valeurs || {})[cle] || []).forEach(function (v) {
+        if (!connus[str(v[0])]) { inconnus[str(v[0])] = true; return; }
+        garde.push({ district: str(v[0]), indicateur: ids[cle], valeur: (v[1] === null || v[1] === undefined) ? '' : num(v[1], ''), periode: '', source: str(def.source) });
+        nb++;
+      });
+    });
+    store.write('Donnees', garde);
+    journal(store, 'indicateurs', 'Indicateurs issus des sources : ' + faits.join(', ') + (renommes.length ? ' ; renommé : ' + renommes.join(', ') : '') + ' ; ' + nb + ' valeurs');
+    if (indicateurs(store).some(function (i) { return i.retenu; })) { try { regenerer(store); } catch (e) { /* le contrôle des calculs le signalera */ } }
+    return { ids: ids, faits: faits, renommes: renommes, valeurs: nb, districts_inconnus: Object.keys(inconnus) };
   }
 
   var ACTIONS = {
@@ -765,10 +841,13 @@ var Logic = (function () {
       var r = f(store, req);
       r = r || {};
       r.ok = r.ok !== false;
+      if (store.versions && typeof r === 'object') { try { r.versions = store.versions(); } catch (x) { /* ignoré */ } }
       return r;
     } catch (e) {
       var rep = { ok: false, erreur: e.utilisateur ? e.message : ('Erreur interne : ' + (e && e.message ? e.message : e)) };
       if (e && e.code_requis) rep.code_requis = true;
+      if (e && e.conflit) rep.conflit = e.conflit;
+      if (e && e.occupe) rep.occupe = true;
       return rep;
     }
   }
