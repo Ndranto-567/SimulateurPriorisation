@@ -666,6 +666,105 @@ var Logic = (function () {
       return l;
     });
   }
+  /* Import d'un fichier JSON « données » exporté par l'application (sauvegarde ou transfert entre classeurs).
+     req.sauvegarde : contenu du fichier ; req.parties : { indicateurs, valeurs, officiel, parametrages } (booléens) ;
+     req.correspondances : { nom de district du fichier : district du classeur } (noms déjà rapprochés et validés par l'administrateur).
+     Rien n'est jamais supprimé : un indicateur ou un paramétrage absent du fichier est conservé. */
+  function importerSauvegarde(store, req) {
+    verifierAdmin(store, req);
+    var sv = req.sauvegarde, pa = req.parties || {};
+    if (!sv || typeof sv !== 'object' || sv.type !== 'donnees-priorisation-pev') throw err('Fichier non reconnu : un fichier « données » exporté par cette application est attendu.');
+    if (!pa.indicateurs && !pa.valeurs && !pa.officiel && !pa.parametrages) throw err('Cochez au moins une partie à importer.');
+    var corr = req.correspondances || {};
+    return store.withLock(function () {
+      if (pa.indicateurs || pa.officiel) verifierVersions(store, req, ['Composantes', 'Indicateurs']);
+      var bilan = { composantes_ajoutees: [], indicateurs_ajoutes: [], indicateurs_mis_a_jour: [], valeurs: 0, indicateurs_valeurs: [], valeurs_ignorees: 0,
+        indicateurs_inconnus: [], officiel: 0, parametrages_ajoutes: [], parametrages_deja: [] };
+      var inds = store.read('Indicateurs'), parId = {};
+      inds.forEach(function (r) { parId[str(r.id)] = r; });
+      if (pa.indicateurs) {
+        var comps = store.read('Composantes'), cId = {};
+        comps.forEach(function (c) { cId[str(c.id)] = c; });
+        (sv.composantes || []).forEach(function (c) {
+          var id = str(c.id); if (!id) return;
+          if (cId[id]) { if (str(c.nom)) cId[id].nom = str(c.nom); if (str(c.couleur)) cId[id].couleur = str(c.couleur); }
+          else { cId[id] = { id: id, nom: str(c.nom) || id, ordre: comps.length + 1, couleur: str(c.couleur) || '#5b6b2f' }; comps.push(cId[id]); bilan.composantes_ajoutees.push(id); }
+        });
+        (sv.indicateurs || []).forEach(function (i) {
+          var id = str(i.id); if (!id || !str(i.libelle) || !str(i.composante)) return;
+          if (!cId[str(i.composante)]) { cId[str(i.composante)] = { id: str(i.composante), nom: str(i.composante), ordre: comps.length + 1, couleur: '#5b6b2f' }; comps.push(cId[str(i.composante)]); bilan.composantes_ajoutees.push(str(i.composante)); }
+          var desc = { composante: str(i.composante), libelle: str(i.libelle), type: str(i.type), unite: str(i.unite), sens: i.sens === '-' ? '-' : '+', source: str(i.source), actif: i.actif === false ? 'NON' : 'OUI' };
+          var e = parId[id];
+          if (e) {
+            var change = Object.keys(desc).some(function (k) { return str(e[k]) !== str(desc[k]) && !(k === 'actif' && oui(e[k]) === oui(desc[k])) && !(k === 'sens' && (str(e[k]) === '-' ? '-' : '+') === desc[k]); });
+            Object.keys(desc).forEach(function (k) { e[k] = desc[k]; });
+            if (change) bilan.indicateurs_mis_a_jour.push(id);
+          } else {
+            var n = Object.assign({ id: id, retenu: 'NON', methode: 'percentile', parametre: '', poids_effectif: 0, poids_equite: 0, ordre: inds.length + 1 }, desc);
+            inds.push(n); parId[id] = n; bilan.indicateurs_ajoutes.push(id);
+          }
+        });
+        store.write('Composantes', comps.map(function (c, k) { return { id: str(c.id), nom: str(c.nom), ordre: k + 1, couleur: str(c.couleur) }; }));
+      }
+      if (pa.officiel) {
+        var off = {};
+        (sv.indicateurs || []).forEach(function (i) { if (parId[str(i.id)]) off[str(i.id)] = i; });
+        inds.forEach(function (r) {
+          var i = off[str(r.id)];
+          if (!i) { r.retenu = 'NON'; return; }
+          r.retenu = i.retenu ? 'OUI' : 'NON';
+          if (METHODES[str(i.methode)]) { try { verifierParametre(str(i.methode), str(i.parametre)); r.methode = str(i.methode); r.parametre = str(i.parametre); } catch (x) { /* mode invalide : conservé */ } }
+          r.poids_effectif = num(i.poids_effectif, 0); r.poids_equite = num(i.poids_equite, 0);
+          if (i.retenu) bilan.officiel++;
+        });
+        store.setConfig({ parametres_valides: 'NON', maj: store.now() });
+        if (sv.config && num(sv.config.k_ecart_type, NaN) > 0) store.setConfig({ k_ecart_type: num(sv.config.k_ecart_type, 1) });
+      }
+      if (pa.indicateurs || pa.officiel) store.write('Indicateurs', inds);
+      if (pa.valeurs) {
+        var connus = {};
+        store.read('Districts').forEach(function (d) { connus[str(d.district)] = true; });
+        var parInd = {}, inconnus = {};
+        (sv.valeurs || []).forEach(function (v) {
+          var di = corr[str(v[0])] || (connus[str(v[0])] ? str(v[0]) : ''), id = str(v[1]);
+          if (!parId[id]) { inconnus[id] = true; bilan.valeurs_ignorees++; return; }
+          if (!di || !connus[di]) { bilan.valeurs_ignorees++; return; }
+          var x = v[2];
+          (parInd[id] = parInd[id] || {})[di] = (x === null || x === undefined || x === '') ? '' : num(x, '');
+        });
+        var ids = Object.keys(parInd);
+        if (ids.length) {
+          var garde = store.read('Donnees').filter(function (d) { return !parInd[str(d.indicateur)]; });
+          var src = 'Import JSON' + (sv.exporte_le ? ' (export du ' + str(sv.exporte_le).slice(0, 10) + ')' : '');
+          ids.forEach(function (id) { for (var di in parInd[id]) { garde.push({ district: di, indicateur: id, valeur: parInd[id][di], periode: '', source: src }); bilan.valeurs++; } });
+          store.write('Donnees', garde);
+        }
+        bilan.indicateurs_valeurs = ids; bilan.indicateurs_inconnus = Object.keys(inconnus);
+      }
+      if (pa.parametrages) {
+        var rows = store.read('Parametrages'), noms = {};
+        rows.forEach(function (r) { noms[str(r.nom).toLowerCase()] = true; });
+        var nouv = [];
+        (sv.parametrages || []).forEach(function (p, k) {
+          var nom = str(p.nom).slice(0, 100); if (!nom || !p.contenu) return;
+          if (noms[nom.toLowerCase()]) { bilan.parametrages_deja.push(nom); return; }
+          var c = typeof p.contenu === 'string' ? p.contenu : JSON.stringify(p.contenu);
+          if (c.length > 45000) return;
+          noms[nom.toLowerCase()] = true;
+          nouv.push({ id: 'P' + Date.now().toString(36) + k + Math.floor(Math.random() * 1e4).toString(36), horodatage: str(p.horodatage) || store.now(), nom: nom,
+            auteur: str(p.auteur).slice(0, 80) || 'Import', id_appareil: str(p.id_appareil).slice(0, 80), description: str(p.description).slice(0, 500), contenu: c });
+          bilan.parametrages_ajoutes.push(nom);
+        });
+        if (nouv.length) store.append('Parametrages', nouv);
+      }
+      journal(store, 'import_json', 'Fichier du ' + str(sv.exporte_le).slice(0, 16) + ' : ' + bilan.indicateurs_ajoutes.length + ' indicateur(s) ajouté(s), ' + bilan.indicateurs_mis_a_jour.length + ' mis à jour, ' +
+        bilan.valeurs + ' valeur(s), ' + bilan.parametrages_ajoutes.length + ' paramétrage(s)' + (pa.officiel ? ', paramétrage officiel repris' : ''));
+      var calc = (pa.valeurs || pa.officiel) && indicateurs(store).some(function (i) { return i.retenu; }) ? regenerer(store) : null;
+      bilan.ok = true; bilan.calculs = calc;
+      return bilan;
+    });
+  }
+
   function enregistrerParametrage(store, req) {
     var nom = str(req.nom_parametrage), auteur = str(req.nom), app = str(req.id_appareil);
     if (!nom) throw err('Donnez un nom au paramétrage.');
@@ -807,7 +906,7 @@ var Logic = (function () {
     sauverMethodes: sauverMethodes, sauverPoids: sauverPoids, genererFormules: genererFormules, listeVotes: listeVotes,
     enregistrerParametrage: enregistrerParametrage, supprimerParametrage: supprimerParametrage,
     acces: function () { return { ok: true }; },
-    effacerTests: effacerTests, ecrireSources: ecrireSources
+    effacerTests: effacerTests, ecrireSources: ecrireSources, importerSauvegarde: importerSauvegarde
   };
   var PUBLIQUES = { acces: 1, etat: 1, voter: 1, proposerMethode: 1, donnees: 1, enregistrerParametrage: 1, supprimerParametrage: 1 };
 

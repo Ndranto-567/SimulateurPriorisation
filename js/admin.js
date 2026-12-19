@@ -205,6 +205,9 @@
           '<label class="champ"><span>Source (facultatif)</span><input type="text" id="imp-src" placeholder="ex. DHIS2, extraction du 10/12/2026"></label></div>' +
           '<div><label class="champ"><span>Données collées</span><textarea id="imp-txt" placeholder="Ambalavao&#9;689,78&#10;Ambanja&#9;512"></textarea></label></div></div>' +
           '<div class="actions"><button class="btn" id="imp-ver">Vérifier</button><button class="btn primaire" id="imp-go" disabled>Importer</button><button class="btn" id="exp">⬇ Exporter toutes les données (CSV)</button></div><div id="imp-res" style="margin-top:10px"></div></div>';
+        h += '<div class="carte" id="carte-json"><h2>Sauvegarde et transfert des données (fichier JSON)</h2><p class="small muted">Un seul fichier contient les composantes, les indicateurs, les districts, toutes les valeurs, le paramétrage officiel (retenus, modes, poids) et les paramétrages enregistrés. ' +
+          'Il sert de <b>sauvegarde</b> avant une modification importante, ou à <b>transférer</b> les données vers un autre Google Sheet. À l\'import, un aperçu montre ce qui va changer et vous choisissez les parties à reprendre ; rien n\'est supprimé (un indicateur ou un paramétrage absent du fichier est conservé).</p>' +
+          '<div class="actions"><button class="btn primaire" id="json-exp">⬇ Exporter les données (JSON)</button><label class="btn" style="cursor:pointer">⬆ Importer des données (JSON)<input type="file" id="json-imp" accept=".json,application/json" hidden></label></div></div>';
         m.innerHTML = h;
         brancher();
       };
@@ -333,6 +336,90 @@
             (aliasImp.length ? '<p class="small">' + aliasImp.length + ' correspondance(s) de noms validée(s) seront mémorisées : ' + esc(aliasImp.map(function (x) { return x[0] + ' → ' + x[1]; }).join(' ; ')) + '</p>' : ''), 'Importer').then(function () {
             adm('importerDonnees', { valeurs: lignes, remplacer_indicateurs: codesImp, periode: $('#imp-per').value, source: $('#imp-src').value, alias: aliasImp }, $('#imp-go'))
               .then(function () { toast('Données importées.', 'ok'); choixNoms = {}; recharger(); });
+          });
+        };
+        $('#json-exp').onclick = function () {
+          var obj = {
+            type: 'donnees-priorisation-pev', format: 1, version_app: A.versionUI || '', exporte_le: new Date().toISOString(),
+            atelier: (e.config && e.config.titre) || '', config: { k_ecart_type: e.config ? e.config.k_ecart_type : '' },
+            composantes: e.composantes.map(function (c) { return { id: c.id, nom: c.nom, couleur: c.couleur }; }),
+            indicateurs: e.indicateurs.map(function (i) { return { id: i.id, composante: i.composante, libelle: i.libelle, type: i.type, unite: i.unite, sens: i.sens, source: i.source, actif: !!i.actif,
+              retenu: !!i.retenu, methode: i.methode, parametre: i.parametre, poids_effectif: i.poids_effectif, poids_equite: i.poids_equite }; }),
+            districts: d.districts, alias_districts: d.alias_districts || [], valeurs: d.valeurs,
+            parametrages: (d.parametrages || []).map(function (p) { return { nom: p.nom, auteur: p.auteur, horodatage: p.horodatage, description: p.description, contenu: p.contenu }; })
+          };
+          var a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(obj)], { type: 'application/json' }));
+          a.download = 'donnees_priorisation_' + new Date().toISOString().slice(0, 10) + '.json'; document.body.appendChild(a); a.click(); a.remove();
+          toast('Fichier exporté : ' + obj.indicateurs.length + ' indicateurs, ' + obj.valeurs.length + ' valeurs, ' + obj.parametrages.length + ' paramétrage(s).', 'ok');
+        };
+        $('#json-imp').onchange = function () {
+          var f = this.files && this.files[0], inp = this; if (!f) return;
+          var rd = new FileReader();
+          rd.onload = function () {
+            inp.value = '';
+            var sv; try { sv = JSON.parse(rd.result); } catch (x) { sv = null; }
+            if (!sv || sv.type !== 'donnees-priorisation-pev') return toast('Fichier non reconnu : choisissez un fichier « données » exporté par cette application (bouton « Exporter les données (JSON) »).', 'erreur');
+            apercuImportJson(sv, f.name);
+          };
+          rd.readAsText(f);
+        };
+        var apercuImportJson = function (sv, nomFichier) {
+          var actuels = {}; e.indicateurs.forEach(function (i) { actuels[i.id] = i; });
+          var CH = ['composante', 'libelle', 'type', 'unite', 'sens', 'source'];
+          var nouv = [], modif = [];
+          (sv.indicateurs || []).forEach(function (i) {
+            var a = actuels[i.id]; if (!a) { nouv.push(i.id); return; }
+            if (CH.some(function (k) { return String(a[k] || '') !== String(i[k] || ''); }) || !!a.actif !== (i.actif !== false)) modif.push(i.id);
+          });
+          var compsN = (sv.composantes || []).filter(function (c) { return !e.composantes.some(function (x) { return x.id === c.id; }); }).map(function (c) { return c.id; });
+          // noms de districts : seuls les rapprochements sûrs (exact, accents/majuscules/tirets, correspondance déjà validée) sont repris
+          var ixN = Logic.Noms.index(d.districts, d.alias_districts || []), corr = {}, nonReconnus = [], vus = {};
+          var regionDe = {}; (sv.districts || []).forEach(function (x) { regionDe[x.district] = x.region; });
+          (sv.valeurs || []).forEach(function (v) {
+            if (vus[v[0]]) return; vus[v[0]] = 1;
+            var r = Logic.Noms.rapprocher(ixN, v[0], regionDe[v[0]]);
+            if (r.district && (r.niveau === 'exact' || r.niveau === 'sur' || r.niveau === 'alias')) corr[v[0]] = r.district; else nonReconnus.push(v[0]);
+          });
+          var cour = {}; d.valeurs.forEach(function (v) { cour[v[0] + '|' + v[1]] = v[2]; });
+          var connuApres = {}; e.indicateurs.forEach(function (i) { connuApres[i.id] = 1; });
+          var nb = { modifiees: 0, nouvelles: 0, identiques: 0, ignorees: 0, sansInd: 0 }, indsChanges = {};
+          (sv.valeurs || []).forEach(function (v) {
+            var di = corr[v[0]]; if (!di) { nb.ignorees++; return; }
+            if (!connuApres[v[1]]) { nb.sansInd++; return; }
+            var k = di + '|' + v[1], x = v[2] === undefined ? null : v[2];
+            if (!(k in cour)) { nb.nouvelles++; indsChanges[v[1]] = 1; }
+            else if (String(cour[k]) !== String(x)) { nb.modifiees++; indsChanges[v[1]] = 1; }
+            else nb.identiques++;
+          });
+          var parN = (sv.parametrages || []).filter(function (p) { return p.nom && !(d.parametrages || []).some(function (q) { return q.nom.toLowerCase() === String(p.nom).toLowerCase(); }); });
+          var retF = (sv.indicateurs || []).filter(function (i) { return i.retenu; }).map(function (i) { return i.id; });
+          var retA = e.indicateurs.filter(function (i) { return i.retenu; }).map(function (i) { return i.id; });
+          var liste = function (t) { return t.length ? ' : ' + esc(t.slice(0, 12).join(', ')) + (t.length > 12 ? '…' : '') : ''; };
+          var html = '<h2>Importer « ' + esc(nomFichier) + ' »</h2><p class="small muted">Exporté le ' + esc(String(sv.exporte_le || '?').slice(0, 16).replace('T', ' ')) + (sv.atelier ? ' depuis « ' + esc(sv.atelier) + ' »' : '') + '. Cochez les parties à reprendre dans le Google Sheet.</p>' +
+            '<label class="champ-case"><input type="checkbox" id="ij-ind"' + (nouv.length || modif.length || compsN.length ? ' checked' : '') + '> <b>Composantes et indicateurs</b> : ' + nouv.length + ' nouveau(x)' + liste(nouv) + ', ' + modif.length + ' description(s) modifiée(s)' + liste(modif) + (compsN.length ? ', ' + compsN.length + ' composante(s) nouvelle(s)' + liste(compsN) : '') + '. <span class="muted">Le paramétrage officiel des indicateurs existants n\'est pas touché.</span></label>' +
+            '<label class="champ-case"><input type="checkbox" id="ij-val"' + (nb.modifiees || nb.nouvelles ? ' checked' : '') + '> <b>Valeurs par district</b> : ' + nb.modifiees + ' modifiée(s), ' + nb.nouvelles + ' nouvelle(s), ' + nb.identiques + ' identique(s)' + (Object.keys(indsChanges).length ? ' (indicateurs' + liste(Object.keys(indsChanges)) + ')' : '') + '. <span class="muted">Les valeurs des indicateurs présents dans le fichier sont remplacées par celles du fichier.</span></label>' +
+            (nb.sansInd ? '<p class="small">ℹ ' + nb.sansInd + ' valeur(s) concernent des indicateurs nouveaux : elles ne sont importées que si « Composantes et indicateurs » est coché.</p>' : '') +
+            (nonReconnus.length ? '<p class="small" style="color:var(--alerte)">⚠ ' + nonReconnus.length + ' district(s) non reconnu(s) automatiquement, leurs ' + nb.ignorees + ' valeur(s) seront ignorées' + liste(nonReconnus) + '. Pour les rapprocher avec validation, utilisez « Données par district » (copier-coller).</p>' : '') +
+            '<label class="champ-case"><input type="checkbox" id="ij-off"> <b>Paramétrage officiel</b> (indicateurs retenus, modes de classement, poids, k) : remplace le paramétrage actuel. Fichier : ' + retF.length + ' retenu(s)' + liste(retF) + ' ; actuel : ' + retA.length + ' retenu(s)' + liste(retA) + '. <span class="muted">Les poids repassent à « provisoires ».</span></label>' +
+            '<label class="champ-case"><input type="checkbox" id="ij-par"' + (parN.length ? ' checked' : '') + '> <b>Paramétrages enregistrés</b> : ' + parN.length + ' absent(s) du classeur seront ajoutés' + liste(parN.map(function (p) { return p.nom; })) + ' ; ceux qui portent déjà le même nom ne sont pas modifiés.</label>' +
+            '<p class="small muted">Conseil : exportez d\'abord les données actuelles pour garder une sauvegarde.</p>' +
+            '<div class="actions" style="justify-content:flex-end"><button class="btn" data-fermer>Annuler</button><button class="btn primaire" id="ij-go">Importer</button></div>';
+          A.modale(html, function (v, fermer) {
+            $('#ij-go', v).onclick = function () {
+              var parties = { indicateurs: $('#ij-ind', v).checked, valeurs: $('#ij-val', v).checked, officiel: $('#ij-off', v).checked, parametrages: $('#ij-par', v).checked };
+              if (!parties.indicateurs && !parties.valeurs && !parties.officiel && !parties.parametrages) return toast('Cochez au moins une partie.', 'erreur');
+              var b = this;
+              adm('importerSauvegarde', { sauvegarde: sv, parties: parties, correspondances: corr }, b).then(function (r) {
+                fermer();
+                var t = [];
+                if (parties.indicateurs) t.push(r.indicateurs_ajoutes.length + ' indicateur(s) ajouté(s), ' + r.indicateurs_mis_a_jour.length + ' mis à jour');
+                if (parties.valeurs) t.push(r.valeurs + ' valeur(s) importée(s)' + (r.valeurs_ignorees ? ', ' + r.valeurs_ignorees + ' ignorée(s)' : ''));
+                if (parties.officiel) t.push('paramétrage officiel repris (' + r.officiel + ' retenus)');
+                if (parties.parametrages) t.push(r.parametrages_ajoutes.length + ' paramétrage(s) ajouté(s)');
+                toast('Import terminé : ' + t.join(' ; ') + '.', 'ok');
+                A.donnees = null; recharger();
+              }).catch(function () { });
+            };
           });
         };
         $('#exp').onclick = function () {

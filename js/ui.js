@@ -12,7 +12,7 @@ var App = (function () {
     fiche: null, timer: null, sigEtat: '', sigDonnees: '', geo: null
   };
   A.estAdmin = A.mode === 'admin';
-  var VERSION_UI = '1.9.2';
+  var VERSION_UI = '1.10.0';
   A.versionUI = VERSION_UI;
 
   // ------------------------------------------------------------------ utilitaires
@@ -125,7 +125,7 @@ var App = (function () {
   function alerteVersion() {
     var z = document.getElementById('alerte-version');
     // Code.gs minimal requis par cette page (à relever seulement quand le backend change)
-    var BACKEND_MIN = '1.9.2';
+    var BACKEND_MIN = '1.9.3';
     var num = function (v) { return String(v || '0').split('.').map(Number).reduce(function (s, x) { return s * 1000 + (x || 0); }, 0); };
     var ok = !A.estAdmin || Api.estDemo() || (A.versionBackend && num(A.versionBackend) >= num(BACKEND_MIN));
     if (ok) { if (z) z.remove(); return; }
@@ -919,11 +919,13 @@ var App = (function () {
       (s.poids === 'composante' ? '<div class="grille g4">' + e.composantes.map(function (c) { return '<label class="champ"><span>Poids ' + esc(c.nom) + '</span><input type="number" min="0" data-sax="' + esc(c.id) + '" value="' + s.axes[c.id] + '"></label>'; }).join('') + '</div>' : '') +
       '<p class="small muted">Système orienté effectif : indicateurs « Effectif » et « Les deux » ; orienté équité : « Équité » et « Les deux » (si un système n\'a aucun indicateur, tous sont utilisés). Chaque système totalise 100.</p>' +
       (A.estAdmin ? '<div class="actions"><button class="btn primaire" id="sim-appliquer">Appliquer cette simulation au Google Sheet…</button></div>' : '') + '</div>';
+    h += blocOptim();
     h += blocParametrages();
     h += '<div id="sim-res"></div>';
     m.innerHTML = h;
     brancherParametrages(m);
     var refaire = function () { rendreSimulation(m); };
+    brancherOptim(m, refaire);
     $$('#sim-mode button').forEach(function (b) { b.onclick = function () { s.mode = b.dataset.m; refaire(); }; });
     if ($('#sim-n')) $('#sim-n').onchange = function () { s.n = Math.max(1, Math.round(Number(this.value) || 1)); refaire(); };
     if ($('#sim-copier')) $('#sim-copier').onclick = function () { var mm = s.mode; s.mode = 'top'; var ids = selectionSim(); s.mode = mm; s.choix = {}; ids.forEach(function (id) { s.choix[id] = true; }); refaire(); };
@@ -938,6 +940,114 @@ var App = (function () {
     var inds = indicateursSim();
     rendreTableau($('#sim-res'), { inds: inds, k: s.k });
     if ($('#sim-appliquer')) $('#sim-appliquer').onclick = function () { if (A.appliquerSimulation) A.appliquerSimulation(inds, s); };
+  }
+
+  // ------------------------------------------------------------------ recherche automatique (optimiseur)
+  function optDefauts() {
+    var s = A.sim;
+    if (!s.opt) {
+      var zd = (A.donnees.indicateurs || []).filter(function (i) { return /z[ée]ro\s*dose/i.test(i.libelle) && /^(nb|nombre|charge)/i.test(i.libelle); })[0]
+        || (A.donnees.indicateurs || []).filter(function (i) { return i.id === 'I01'; })[0];
+      s.opt = { systeme: 'union', objectif: 'budget', n: '', pct: 50, zd: zd ? zd.id : '', modes: true, poids: true, indicateurs: false, parComposante: true, wMin: 5, wMax: 50, res: null, ouvert: false };
+    }
+    return s.opt;
+  }
+  function blocOptim() {
+    var o = optDefauts(), inds = A.donnees.indicateurs || [];
+    var h = '<div class="carte" id="opt-carte"><details id="opt-det"' + (o.ouvert ? ' open' : '') + '><summary><h3 style="display:inline">🔎 Recherche automatique du meilleur paramétrage (zéro dose)</h3></summary>' +
+      '<p class="small muted">L\'application essaie des dizaines de milliers de combinaisons de <b>modes de classement</b> et de <b>poids</b> (et, si vous le cochez, de <b>choix d\'indicateurs</b>) pour que les districts « Priorité 1 » regroupent le plus d\'enfants zéro dose avec le moins de districts possible. ' +
+      'Le calcul se fait dans le navigateur, sur les données affichées ; rien n\'est écrit dans le Google Sheet. Le résultat peut être affiché dans le simulateur, puis enregistré comme paramétrage.</p>' +
+      '<div class="grille g3">' +
+      '<label class="champ"><span>Classement à optimiser</span><select id="opt-sys"><option value="union"' + (o.systeme === 'union' ? ' selected' : '') + '>Union (P1 en effectif OU en équité)</option><option value="effectif"' + (o.systeme === 'effectif' ? ' selected' : '') + '>Orienté effectif</option><option value="equite"' + (o.systeme === 'equite' ? ' selected' : '') + '>Orienté équité</option></select></label>' +
+      '<label class="champ"><span>Mesure des enfants zéro dose</span><select id="opt-zd">' + inds.map(function (i) { return '<option value="' + esc(i.id) + '"' + (i.id === o.zd ? ' selected' : '') + '>' + esc(i.id + ' – ' + i.libelle) + '</option>'; }).join('') + '</select></label>' +
+      '<label class="champ"><span>Objectif</span><select id="opt-obj"><option value="budget"' + (o.objectif === 'budget' ? ' selected' : '') + '>Le plus de zéro dose avec au plus N districts P1</option><option value="cible"' + (o.objectif === 'cible' ? ' selected' : '') + '>Atteindre X % des zéro dose avec le moins de districts P1</option></select></label></div>' +
+      '<div class="grille g4">' +
+      (o.objectif === 'budget' ? '<label class="champ"><span>N districts P1 au plus (vide = nombre actuel)</span><input type="number" min="1" id="opt-n" value="' + esc(o.n) + '"></label>' :
+        '<label class="champ"><span>X % des zéro dose à couvrir</span><input type="number" min="1" max="100" id="opt-pct" value="' + esc(o.pct) + '"></label>') +
+      '<label class="champ"><span>Poids minimum par indicateur utilisé (%)</span><input type="number" min="0" max="50" id="opt-wmin" value="' + esc(o.wMin) + '"></label>' +
+      '<label class="champ"><span>Poids maximum par indicateur (%)</span><input type="number" min="5" max="100" id="opt-wmax" value="' + esc(o.wMax) + '"></label>' +
+      '<label class="champ"><span>k</span><input type="number" disabled value="' + esc(A.sim.k) + '" title="k du simulateur (modifiable plus haut)"></label></div>' +
+      '<div class="actions" style="margin:6px 0 10px"><b class="small">Ce que l\'application peut changer :</b>' +
+      '<label class="small"><input type="checkbox" id="opt-l-modes"' + (o.modes ? ' checked' : '') + '> modes de classement</label>' +
+      '<label class="small"><input type="checkbox" id="opt-l-poids"' + (o.poids ? ' checked' : '') + '> poids</label>' +
+      '<label class="small"><input type="checkbox" id="opt-l-ind"' + (o.indicateurs ? ' checked' : '') + '> choix des indicateurs (parmi tous ceux qui ont des données)</label>' +
+      (o.indicateurs ? '<label class="small"><input type="checkbox" id="opt-pc"' + (o.parComposante ? ' checked' : '') + '> garder au moins un indicateur par composante</label>' : '') + '</div>' +
+      '<div class="bandeau alerte small"><span class="ico">⚖️</span><div><b>À lire avant d\'utiliser le résultat.</b> Si le seul but est de couvrir le plus de zéro dose, la réponse mathématique est de classer les districts par leur nombre d\'enfants zéro dose et rien d\'autre : les autres indicateurs (équité, surveillance, logistique, qualité des données) perdent leur poids. ' +
+      'Les garde-fous ci-dessus (poids minimum et maximum, une composante au moins) empêchent cela. Le résultat est une <b>aide à la discussion</b> : les poids proposés ne reflètent pas un consensus de l\'atelier, et les modes de classement sont choisis pour l\'objectif, pas pour leur sens.</div></div>' +
+      '<div class="actions" style="margin-top:10px"><button class="btn primaire" id="opt-go">Lancer la recherche</button><span class="small muted" id="opt-prog"></span></div>' +
+      '<div id="opt-res">' + (o.res ? rendreOptim(o.res, o) : '') + '</div></details></div>';
+    return h;
+  }
+  function pc(v) { return fmt(v, 1) + ' %'; }
+  function rendreOptim(r, o) {
+    var b = r.meilleur, a = r.actuel, zdt = r.zd_total;
+    var nomSys = { union: 'union', effectif: 'orienté effectif', equite: 'orienté équité' }[o.systeme];
+    var h = '<h4 style="margin-top:14px">Résultat (classement ' + nomSys + ', ' + fmt(r.nb_evaluations, 0) + ' paramétrages essayés)</h4>' +
+      (b.objectif_atteint ? '' : '<div class="bandeau danger small"><span class="ico">⚠️</span><div>Objectif non atteint avec ces garde-fous : voici le paramétrage le plus proche. Essayez d\'assouplir les poids minimum ou maximum, ou un autre N / X.</div></div>') +
+      '<div class="table-wrap"><table class="t"><thead><tr><th></th><th class="n">Districts P1</th><th class="n">% des districts</th><th class="n">Zéro dose couverts</th><th class="n">% des zéro dose</th><th class="n">Référence : les mêmes nombre de districts ayant le plus de zéro dose</th></tr></thead><tbody>' +
+      '<tr><td>Paramétrage actuel du simulateur</td><td class="n">' + a.n + '</td><td class="n">' + pc(100 * a.n / r.n_districts) + '</td><td class="n">' + fmt(a.zd, 0) + '</td><td class="n">' + pc(a.pct) + '</td><td class="n">' + pc(a.plafond) + '</td></tr>' +
+      '<tr><td><b>Paramétrage proposé</b></td><td class="n"><b>' + b.n + '</b></td><td class="n">' + pc(100 * b.n / r.n_districts) + '</td><td class="n"><b>' + fmt(b.zd, 0) + '</b></td><td class="n"><b>' + pc(b.pct) + '</b></td><td class="n">' + pc(b.plafond) + '</td></tr>' +
+      '</tbody></table></div><p class="small muted">Total des zéro dose (' + esc(o.zd) + ') : ' + fmt(zdt, 0) + ' dans ' + r.n_districts + ' districts' + (r.zd_manquants.length ? ' ; valeur manquante (comptée 0) pour : ' + esc(r.zd_manquants.join(', ')) : '') + (r.zd_negatifs && r.zd_negatifs.length ? ' ; valeur négative (couverture calculée supérieure à 100 %), comptée 0 pour ' + r.zd_negatifs.length + ' district(s) : ' + esc(r.zd_negatifs.join(', ')) : '') + '. ' +
+      'La dernière colonne est un plafond : aucun paramétrage ne peut couvrir plus de zéro dose avec le même nombre de districts.' + (r.n_min_pour_cible ? ' Il faut au minimum ' + r.n_min_pour_cible + ' districts pour atteindre ' + esc(o.pct) + ' %.' : '') + '</p>' +
+      '<div class="actions"><button class="btn primaire" id="opt-appl">Afficher ce paramétrage dans le simulateur</button><span class="small muted">Vous pourrez ensuite l\'enregistrer sous un nom' + (A.estAdmin ? ' ou l\'appliquer au Google Sheet' : '') + '.</span></div>';
+    var ip = b.indicateurs.slice().sort(function (x, y) { return (y.poids_effectif + y.poids_equite) - (x.poids_effectif + x.poids_equite); });
+    h += '<details style="margin-top:8px" open><summary><b>Indicateurs, modes et poids proposés (' + ip.length + ')</b></summary><div class="table-wrap"><table class="t"><thead><tr><th>Indicateur</th><th>Composante</th><th>Mode de classement</th><th class="n">Poids effectif</th><th class="n">Poids équité</th></tr></thead><tbody>' +
+      ip.map(function (i) { return '<tr><td class="wrap"><b>' + esc(i.id) + '</b> ' + esc(i.libelle) + '</td><td>' + esc(comp(i.composante).nom) + '</td><td>' + esc(Optim.NOMS_MODES[i.methode] || i.methode) + (i.methode === 'quantiles' ? ' (' + esc(i.parametre) + ' classes)' : '') + '</td><td class="n">' + fmt(i.poids_effectif, 1) + '</td><td class="n">' + fmt(i.poids_equite, 1) + '</td></tr>'; }).join('') + '</tbody></table></div></details>';
+    h += '<details style="margin-top:8px"><summary><b>Districts P1 du paramétrage proposé (' + b.p1.length + ')</b></summary><div class="table-wrap" style="max-height:300px"><table class="t"><thead><tr><th>District</th><th>Région</th><th class="n">Zéro dose</th></tr></thead><tbody>' +
+      b.p1.map(function (x) { return '<tr><td>' + esc(x.district) + '</td><td>' + esc(x.region) + '</td><td class="n">' + fmt(x.zd, 0) + '</td></tr>'; }).join('') + '</tbody></table></div></details>';
+    h += '<details style="margin-top:8px" open><summary><b>Compromis : plus de districts = plus de zéro dose couverts (' + r.front.length + ' points)</b></summary><p class="small muted">Pour chaque nombre de districts P1 obtenu pendant la recherche, la meilleure couverture trouvée avec les mêmes garde-fous. « Afficher » charge ce paramétrage dans le simulateur.</p>' +
+      '<div class="table-wrap" style="max-height:320px"><table class="t"><thead><tr><th class="n">Districts P1</th><th class="n">% des zéro dose</th><th class="n">Plafond</th><th class="n">Zéro dose par district P1</th><th></th></tr></thead><tbody>' +
+      r.front.map(function (p, j) { return '<tr><td class="n">' + p.n + '</td><td class="n">' + pc(p.pct) + '</td><td class="n">' + pc(p.plafond) + '</td><td class="n">' + fmt(p.zd / p.n, 0) + '</td><td><button class="btn petit" data-opt-front="' + j + '">Afficher</button></td></tr>'; }).join('') + '</tbody></table></div></details>';
+    return h;
+  }
+  function chargerIndicateursOpt(inds) {
+    var s = A.sim, pf = {}, mf = {};
+    inds.forEach(function (i) { pf[i.id] = [i.poids_effectif, i.poids_equite]; mf[i.id] = [i.methode, i.parametre || '', i.sens]; });
+    chargerContenuSim({ version: 1, mode: 'libre', n: s.n, choix: inds.map(function (i) { return i.id; }), poids: 'fixes', axes: s.axes, methode: 'indicateur', k: s.k,
+      indicateurs: inds.map(function (i) { return i.id; }), poids_indicateurs: pf, methodes_indicateurs: mf });
+    s.parNom = 'Optimisé ' + (s.opt.systeme) + ' – ' + new Date().toLocaleDateString('fr-FR');
+  }
+  function brancherOptim(m, refaire) {
+    var o = optDefauts(), s = A.sim;
+    var lire = function () {
+      o.ouvert = $('#opt-det').open; o.systeme = $('#opt-sys').value; o.zd = $('#opt-zd').value; o.objectif = $('#opt-obj').value;
+      if ($('#opt-n')) o.n = $('#opt-n').value; if ($('#opt-pct')) o.pct = Number($('#opt-pct').value) || 50;
+      o.wMin = Math.max(0, Number($('#opt-wmin').value) || 0); o.wMax = Math.min(100, Math.max(1, Number($('#opt-wmax').value) || 100));
+      o.modes = $('#opt-l-modes').checked; o.poids = $('#opt-l-poids').checked; o.indicateurs = $('#opt-l-ind').checked;
+      if ($('#opt-pc')) o.parComposante = $('#opt-pc').checked;
+    };
+    $('#opt-det').ontoggle = function () { o.ouvert = this.open; };
+    ['#opt-obj', '#opt-l-ind'].forEach(function (q) { $(q).onchange = function () { lire(); o.res = null; var y = window.scrollY; refaire(); window.scrollTo(0, y); }; });
+    $('#opt-go').onclick = function () {
+      lire();
+      if (!o.modes && !o.poids && !o.indicateurs) return toast('Cochez au moins une chose que l\'application peut changer.', 'erreur');
+      if (o.wMin > o.wMax) return toast('Le poids minimum dépasse le poids maximum.', 'erreur');
+      var actuels = indicateursSim();
+      var parId = {}; actuels.forEach(function (i) { parId[i.id] = i; });
+      var cand;
+      var vides = {}; sansDonnees(A.donnees.indicateurs).forEach(function (i) { vides[i.id] = true; });
+      cand = o.indicateurs ? A.donnees.indicateurs.filter(function (i) { return i.actif !== false && !vides[i.id]; }).map(function (i) { return parId[i.id] || Object.assign({}, i, { methode: i.methode || 'percentile', poids_effectif: 0, poids_equite: 0 }); }) : actuels;
+      if (!cand.length) return toast('Aucun indicateur sélectionné dans le simulateur.', 'erreur');
+      var opts = { districts: A.donnees.districts, valeurs: A.donnees.valeurs, candidats: cand, actuels: actuels.map(function (i) { return i.id; }), zd: o.zd,
+        config: Object.assign({}, A.donnees.config, { k_ecart_type: s.k }), systeme: o.systeme,
+        objectif: { type: o.objectif, n: 0, pct: o.pct }, leviers: { modes: o.modes, poids: o.poids, indicateurs: o.indicateurs },
+        gardeFous: { wMin: o.wMin, wMax: o.wMax, parComposante: o.parComposante }, iterations: 40000, departs: 8, graine: 7 };
+      var ref = Optim.creer(Object.assign({}, opts, { iterations: 1000 })).resultat().actuel;
+      opts.objectif.n = Number(o.n) > 0 ? Number(o.n) : ref.n;
+      var run = Optim.creer(opts), b = this; b.disabled = true;
+      var pas = function () {
+        var p = run.etape(2500);
+        $('#opt-prog').textContent = 'Recherche… ' + Math.round(100 * p.fait / p.total) + ' %';
+        if (!p.termine) return setTimeout(pas, 0);
+        o.res = run.resultat(); o.resN = opts.objectif.n; b.disabled = false; $('#opt-prog').textContent = '';
+        if (!o.n && o.objectif === 'budget') o.n = '';
+        var y = window.scrollY; refaire(); window.scrollTo(0, y);
+        toast('Recherche terminée.', 'ok');
+      };
+      setTimeout(pas, 0);
+    };
+    if ($('#opt-appl')) $('#opt-appl').onclick = function () { chargerIndicateursOpt(o.res.meilleur.indicateurs); refaire(); toast('Paramétrage proposé affiché dans le simulateur (sélection libre, poids et modes par indicateur).', 'ok'); };
+    $$('[data-opt-front]').forEach(function (bt) { bt.onclick = function () { var p = o.res.front[Number(bt.dataset.optFront)]; chargerIndicateursOpt(p.indicateurs); refaire(); toast('Paramétrage à ' + p.n + ' districts P1 affiché dans le simulateur.', 'ok'); }; });
   }
 
   // ------------------------------------------------------------------ paramétrages enregistrés
@@ -1140,6 +1250,7 @@ var App = (function () {
   A.demanderCode = demanderCode;
   A.comp = comp; A.ind = ind; A.retenus = retenus; A.couleur = couleur; A.chargerEtat = chargerEtat; A.chargerDonnees = chargerDonnees;
   A.enregistrerVue = enregistrerVue; A.aller = aller; A.demarrer = demarrer; A.init = init; A.cartesMethodes = cartesMethodes; A.nomMethode = nomMethode;
+  A.indicateursSim = function () { return indicateursSim(); };
   A.listeResultats = listeResultats; A.vueResultats = vueResultats; A.demarrerSuivi = demarrerSuivi; A.construireOnglets = construireOnglets;
   return A;
 })();
