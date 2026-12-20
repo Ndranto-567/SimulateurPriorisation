@@ -12,7 +12,7 @@ var App = (function () {
     fiche: null, timer: null, sigEtat: '', sigDonnees: '', geo: null
   };
   A.estAdmin = A.mode === 'admin';
-  var VERSION_UI = '1.10.0';
+  var VERSION_UI = '1.11.0';
   A.versionUI = VERSION_UI;
 
   // ------------------------------------------------------------------ utilitaires
@@ -593,6 +593,57 @@ var App = (function () {
     Promise.all([chargerDonnees(true), chargerGeo().catch(function () { return null; })]).then(function () { rendreTableau(m); }, function (e) { m.innerHTML = '<div class="bandeau danger"><span class="ico">⚠️</span><div>' + esc(e.message) + '</div></div>'; });
   }
 
+  // ---- contribution de chaque indicateur au score composite (en points du score 0-100 ; la somme = score du district)
+  var SYS = { e: { cle: 'poids_effectif', nom: 'Orienté effectif', score: 'score_effectif' }, q: { cle: 'poids_equite', nom: 'Orienté équité', score: 'score_equite' } };
+  function systemesDe(scen) { return scen === 'effectif' ? ['e'] : scen === 'equite' ? ['q'] : ['e', 'q']; }
+  function contributions(l, inds, sys, cfg) {
+    var cle = SYS[sys].cle, renorm = cfg.manquants === 'renormaliser', neutre = Number(cfg.valeur_neutre); if (!isFinite(neutre)) neutre = 50;
+    var tot = 0, den = 0;
+    inds.forEach(function (i) { var w = Number(i[cle]) || 0; tot += w; if (l.score[i.id] !== null && l.score[i.id] !== undefined) den += w; });
+    var div = renorm ? den : tot;
+    return inds.filter(function (i) { return (Number(i[cle]) || 0) > 0; }).map(function (i) {
+      var w = Number(i[cle]) || 0, sc = l.score[i.id], manq = sc === null || sc === undefined;
+      var v = manq ? (renorm ? 0 : neutre) : sc;
+      return { i: i, pts: div > 0 ? w * v / div : 0, manquant: manq };
+    }).sort(function (a, b) { return b.pts - a.pts; });
+  }
+  // moyenne des contributions sur un groupe de districts, triée par ordre décroissant
+  function contributionsMoyennes(lignes, inds, sys, cfg) {
+    var acc = {}, n = lignes.length;
+    lignes.forEach(function (l) { contributions(l, inds, sys, cfg).forEach(function (c) { (acc[c.i.id] = acc[c.i.id] || { i: c.i, pts: 0, manq: 0 }).pts += c.pts / n; if (c.manquant) acc[c.i.id].manq++; }); });
+    var t = 0, out = Object.keys(acc).map(function (id) { t += acc[id].pts; return acc[id]; });
+    out.forEach(function (c) { c.part = t > 0 ? 100 * c.pts / t : 0; });
+    return out.sort(function (a, b) { return b.pts - a.pts; });
+  }
+  function blocContributions(res, inds, cfg, k) {
+    var p1 = res.lignes.filter(function (l) { return l[k[1]] === 'Priorité 1'; });
+    var avec = res.lignes.filter(function (l) { return l[k[0]] !== null; });
+    var groupe = p1.length ? p1 : avec, nomG = p1.length ? 'des ' + p1.length + ' districts Priorité 1' : 'de tous les districts (aucun Priorité 1)';
+    var h = '<div class="carte" id="contrib"><h3>Contribution de chaque indicateur au score (ordre décroissant)</h3><p class="small muted">Contribution = poids × score de l\'indicateur (0-100) ÷ total des poids : c\'est le nombre de points que l\'indicateur apporte au score du district ; la somme des contributions donne le score. ' +
+      'Moyenne ' + esc(nomG) + ', comparée à la moyenne de tous les districts. Une contribution élevée chez les Priorité 1 indique ce qui fait monter ces districts. ' +
+      (cfg.manquants === 'renormaliser' ? 'Donnée manquante : contribution nulle (poids renormalisés).' : 'Donnée manquante : score neutre ' + fmt(Number(cfg.valeur_neutre) || 50, 0) + ' compté.') + ' Détail par district : survolez la carte.</p><div class="grille ' + (systemesDe(A.tb.scenario).length > 1 ? 'g2' : '') + '">';
+    systemesDe(A.tb.scenario).forEach(function (sys) {
+      var mg = contributionsMoyennes(groupe, inds, sys, cfg), mt = {}, mx = 0;
+      contributionsMoyennes(avec, inds, sys, cfg).forEach(function (c) { mt[c.i.id] = c.pts; });
+      mg.forEach(function (c) { mx = Math.max(mx, c.pts, mt[c.i.id] || 0); });
+      h += '<div><h4 style="margin:4px 0">' + SYS[sys].nom + '</h4>' + (mg.length ? '<div class="table-wrap"><table class="t"><thead><tr><th class="n">#</th><th class="wrap">Indicateur</th><th class="n">Poids</th><th class="n">Contribution ' + (p1.length ? 'P1' : '') + ' (points)</th><th class="n">Part du score</th><th class="n">Tous districts</th><th style="min-width:120px"></th></tr></thead><tbody>' +
+        mg.map(function (c, j) {
+          var w = Number(c.i[SYS[sys].cle]) || 0, l1 = mx ? 100 * c.pts / mx : 0, l2 = mx ? 100 * (mt[c.i.id] || 0) / mx : 0;
+          return '<tr><td class="n">' + (j + 1) + '</td><td class="wrap" title="' + esc(c.i.libelle + ' – ' + nomMethode(c.i)) + '"><span class="pastille" style="background:' + esc(couleur(c.i.composante)) + '"></span><b>' + esc(c.i.id) + '</b> ' + esc(c.i.libelle) + (c.manq ? ' <span class="etiq rouge" title="districts du groupe sans donnée">' + c.manq + ' manq.</span>' : '') + '</td>' +
+            '<td class="n">' + fmt(w, 1) + '</td><td class="n"><b>' + fmt(c.pts, 1) + '</b></td><td class="n">' + fmt(c.part, 1) + ' %</td><td class="n">' + fmt(mt[c.i.id] || 0, 1) + '</td>' +
+            '<td><div class="barre-contrib" title="Barre pleine : ' + (p1.length ? 'Priorité 1' : 'tous') + ' ; trait : tous les districts"><span style="width:' + l1.toFixed(1) + '%;background:' + esc(couleur(c.i.composante)) + '"></span><i style="left:' + l2.toFixed(1) + '%"></i></div></td></tr>';
+        }).join('') + '</tbody></table></div>' : '<p class="small muted">Aucun indicateur avec un poids dans ce système.</p>') + '</div>';
+    });
+    return h + '</div></div>';
+  }
+  // ordre des colonnes du tableau : contribution décroissante (moyenne des systèmes affichés, districts P1 sinon tous)
+  function ordreContrib(res, inds, cfg, k) {
+    var p1 = res.lignes.filter(function (l) { return l[k[1]] === 'Priorité 1'; });
+    var g = p1.length ? p1 : res.lignes.filter(function (l) { return l[k[0]] !== null; }), v = {};
+    systemesDe(A.tb.scenario).forEach(function (sys) { contributionsMoyennes(g, inds, sys, cfg).forEach(function (c) { v[c.i.id] = (v[c.i.id] || 0) + c.pts; }); });
+    return inds.slice().sort(function (a, b) { return (v[b.id] || 0) - (v[a.id] || 0); });
+  }
+
   function rendreTableau(m, sim) {
     var d = A.donnees, cfg = d.config;
     var c = calculTB(sim), inds = c.inds, res = c.res;
@@ -663,6 +714,8 @@ var App = (function () {
       '<div class="kpi"><div class="v" style="color:#8a7440">' + nb['Priorité 3'] + '</div><div class="l">districts Priorité 3</div></div>' +
       (part !== null ? '<div class="kpi"><div class="v">' + fmt(part, 1) + ' %</div><div class="l">des enfants zéro dose (' + esc(A.tb.refZD) + ') vivent dans les districts Priorité 1</div></div>' : '') +
       (nb['Données insuffisantes'] ? '<div class="kpi"><div class="v">' + nb['Données insuffisantes'] + '</div><div class="l">sans score</div></div>' : '') + '</div>';
+    h += blocContributions(res, inds, cfg, k);
+    var indsOrd = ordreContrib(res, inds, cfg, k);
     h += '<div class="grille" style="grid-template-columns:minmax(0,1fr)"><div class="carte"><h3>Carte des districts – ' + scenario(A.tb.scenario).court + '</h3>';
     if (A.geo) {
       var nonCarto = res.lignes.filter(function (l) { return !A.geo.feats.some(function (f) { return f.nom === l.district; }); }).map(function (l) { return l.district; });
@@ -683,7 +736,7 @@ var App = (function () {
       '<th class="tri" data-t="rang">Rang</th><th class="tri" data-t="region">Région</th><th class="tri" data-t="district">District</th><th class="tri" data-t="classe">Classe</th>' +
       '<th class="tri n" data-t="score">' + (combine() ? scenario(A.tb.scenario).score : 'Score') + '</th>' +
       (combine() ? '<th>Motif P1 (union)</th><th class="n">Score eff.</th><th class="n">Score équ.</th>' : '') +
-      inds.map(function (i) { var w = A.tb.scenario === 'effectif' ? i.poids_effectif : A.tb.scenario === 'equite' ? i.poids_equite : null; return '<th class="tri n" data-t="i:' + esc(i.id) + '" title="' + esc(i.libelle + ' – ' + nomMethode(i)) + '">' + esc(i.id) + (w !== null ? '<div class="small muted">poids ' + fmt(w, 1) + '</div>' : '') + '</th>'; }).join('') +
+      indsOrd.map(function (i) { var w = A.tb.scenario === 'effectif' ? i.poids_effectif : A.tb.scenario === 'equite' ? i.poids_equite : null; return '<th class="tri n" data-t="i:' + esc(i.id) + '" title="' + esc(i.libelle + ' – ' + nomMethode(i)) + '">' + esc(i.id) + (w !== null ? '<div class="small muted">poids ' + fmt(w, 1) + '</div>' : '') + '</th>'; }).join('') +
       '<th class="n">Manquants</th></tr></thead><tbody></tbody></table></div><p class="small muted">Survolez un score pour voir la valeur brute. Cellule « – » = donnée manquante (score neutre ' + (cfg.manquants === 'renormaliser' ? 'non appliqué : poids renormalisés' : fmt(cfg.valeur_neutre)) + ').</p></div>';
     m.innerHTML = h;
 
@@ -704,7 +757,7 @@ var App = (function () {
         return '<tr data-d="' + esc(x.district) + '"><td class="n">' + (x[k[2]] || '–') + '</td><td>' + esc(x.region) + '</td><td><b>' + esc(x.district) + '</b></td><td><span class="classe ' + classeCss(x[k[1]]) + '">' + esc(x[k[1]]) + '</span></td>' +
           '<td class="n">' + fmt(x[k[0]], combine() ? 2 : 1) + '</td>' +
           (combine() ? '<td>' + esc(x.motif) + '</td><td class="n">' + fmt(x.score_effectif) + '</td><td class="n">' + fmt(x.score_equite) + '</td>' : '') +
-          inds.map(function (i) { var sc = x.score[i.id]; var bg = sc === null ? '' : 'background:rgba(192,57,43,' + (0.06 + 0.5 * sc / 100).toFixed(2) + ')'; return '<td class="n"><span class="cellscore" style="' + bg + '" title="Valeur brute : ' + esc(fmtBrut(x.brut[i.id])) + ' ' + esc(i.unite) + '">' + fmt(sc) + '</span></td>'; }).join('') +
+          indsOrd.map(function (i) { var sc = x.score[i.id]; var bg = sc === null ? '' : 'background:rgba(192,57,43,' + (0.06 + 0.5 * sc / 100).toFixed(2) + ')'; return '<td class="n"><span class="cellscore" style="' + bg + '" title="Valeur brute : ' + esc(fmtBrut(x.brut[i.id])) + ' ' + esc(i.unite) + '">' + fmt(sc) + '</span></td>'; }).join('') +
           '<td class="n" title="' + esc(x.manquants.join(', ')) + '">' + (x.manquants.length || '') + '</td></tr>';
       }).join('');
     };
@@ -723,10 +776,10 @@ var App = (function () {
     };
     if ($('#actualiser')) $('#actualiser').onclick = function () { var b = this; occupe(b, chargerEtat().then(function () { return chargerDonnees('complet'); })).then(function () { rendreTableau(m); toast('Données relues dans le Google Sheet.', 'ok'); }).catch(function (e) { toast(e.message, 'erreur'); }); };
     if ($('#regen')) $('#regen').onclick = function () { appel('genererFormules', { cle: A.cleAdmin ? A.cleAdmin() : '' }, this).then(function (r) { var sx = r && r.calculs && r.calculs.syntaxe; toast(sx === 'echec' ? 'Feuille « Calculs » régénérée, mais Google refuse encore les formules : copiez le bloc Diagnostic.' : 'Feuille « Calculs » régénérée' + (sx === 'regional' ? ' (formules écrites en syntaxe française « ; »).' : '.'), sx === 'echec' ? 'erreur' : 'ok'); A.donnees = null; vueTableau(m); }).catch(function () { }); };
-    if (A.geo) brancherCarte(parNom, k);
+    if (A.geo) brancherCarte(parNom, k, inds, cfg);
   }
 
-  function brancherCarte(parNom, k) {
+  function brancherCarte(parNom, k, inds, cfg) {
     var svg = $('#svg'), bulle = $('#bulle'), cg = $('#cg');
     var vb = A.tb.zoom || [0, 0, A.geo.W, A.geo.H];
     var appliquer = function () { svg.setAttribute('viewBox', vb.map(function (v) { return v.toFixed(1); }).join(' ')); A.tb.zoom = vb.slice(); };
@@ -772,7 +825,8 @@ var App = (function () {
     function montrer(p, ev) {
       var l = parNom[p.dataset.d], r = cg.getBoundingClientRect();
       bulle.innerHTML = '<b>' + esc(p.dataset.d) + '</b>' + (l ? '<br>' + esc(l.region) + '<br>Classe : ' + esc(l[k[1]]) + (l[k[2]] ? ' (rang ' + l[k[2]] + ')' : '') +
-        '<br>Score effectif : ' + fmt(l.score_effectif) + ' · équité : ' + fmt(l.score_equite) + (l.motif ? '<br>Motif : ' + esc(l.motif) : '') + (l.manquants.length ? '<br>Manquants : ' + esc(l.manquants.join(', ')) : '') : '<br>Pas de données');
+        '<br>Score effectif : ' + fmt(l.score_effectif) + ' · équité : ' + fmt(l.score_equite) + (l.motif ? '<br>Motif : ' + esc(l.motif) : '') + (l.manquants.length ? '<br>Manquants : ' + esc(l.manquants.join(', ')) : '') +
+          (inds ? systemesDe(A.tb.scenario).map(function (sys) { var cs = contributions(l, inds, sys, cfg); return cs.length ? '<br><span class="small">Contributions ' + (sys === 'e' ? 'effectif' : 'équité') + ' : ' + cs.map(function (c) { return esc(c.i.id) + ' ' + fmt(c.pts, 1); }).join(' · ') + '</span>' : ''; }).join('') : '') : '<br>Pas de données');
       bulle.classList.remove('hidden');
       var x = ev.clientX - r.left + 12, y = ev.clientY - r.top + 12;
       if (x > r.width - 250) x = ev.clientX - r.left - 250;
@@ -990,9 +1044,21 @@ var App = (function () {
       '</tbody></table></div><p class="small muted">Total des zéro dose (' + esc(o.zd) + ') : ' + fmt(zdt, 0) + ' dans ' + r.n_districts + ' districts' + (r.zd_manquants.length ? ' ; valeur manquante (comptée 0) pour : ' + esc(r.zd_manquants.join(', ')) : '') + (r.zd_negatifs && r.zd_negatifs.length ? ' ; valeur négative (couverture calculée supérieure à 100 %), comptée 0 pour ' + r.zd_negatifs.length + ' district(s) : ' + esc(r.zd_negatifs.join(', ')) : '') + '. ' +
       'La dernière colonne est un plafond : aucun paramétrage ne peut couvrir plus de zéro dose avec le même nombre de districts.' + (r.n_min_pour_cible ? ' Il faut au minimum ' + r.n_min_pour_cible + ' districts pour atteindre ' + esc(o.pct) + ' %.' : '') + '</p>' +
       '<div class="actions"><button class="btn primaire" id="opt-appl">Afficher ce paramétrage dans le simulateur</button><span class="small muted">Vous pourrez ensuite l\'enregistrer sous un nom' + (A.estAdmin ? ' ou l\'appliquer au Google Sheet' : '') + '.</span></div>';
-    var ip = b.indicateurs.slice().sort(function (x, y) { return (y.poids_effectif + y.poids_equite) - (x.poids_effectif + x.poids_equite); });
-    h += '<details style="margin-top:8px" open><summary><b>Indicateurs, modes et poids proposés (' + ip.length + ')</b></summary><div class="table-wrap"><table class="t"><thead><tr><th>Indicateur</th><th>Composante</th><th>Mode de classement</th><th class="n">Poids effectif</th><th class="n">Poids équité</th></tr></thead><tbody>' +
-      ip.map(function (i) { return '<tr><td class="wrap"><b>' + esc(i.id) + '</b> ' + esc(i.libelle) + '</td><td>' + esc(comp(i.composante).nom) + '</td><td>' + esc(Optim.NOMS_MODES[i.methode] || i.methode) + (i.methode === 'quantiles' ? ' (' + esc(i.parametre) + ' classes)' : '') + '</td><td class="n">' + fmt(i.poids_effectif, 1) + '</td><td class="n">' + fmt(i.poids_equite, 1) + '</td></tr>'; }).join('') + '</tbody></table></div></details>';
+    // contribution de chaque indicateur au score des districts P1 du paramétrage proposé (points du score 0-100)
+    var cfgO = Object.assign({}, A.donnees.config, { k_ecart_type: A.sim.k });
+    var resO = Engine.calculer({ indicateurs: b.indicateurs, districts: A.donnees.districts, valeurs: A.donnees.valeurs, config: cfgO });
+    var cleO = o.systeme === 'effectif' ? 'classe_effectif' : o.systeme === 'equite' ? 'classe_equite' : 'classe_union';
+    var gP1 = resO.lignes.filter(function (l) { return l[cleO] === 'Priorité 1'; });
+    var ctb = {}, sysO = o.systeme === 'effectif' ? ['e'] : o.systeme === 'equite' ? ['q'] : ['e', 'q'];
+    sysO.forEach(function (sy) { contributionsMoyennes(gP1, b.indicateurs, sy, cfgO).forEach(function (c) { (ctb[c.i.id] = ctb[c.i.id] || { e: 0, q: 0, pe: 0, pq: 0 })[sy] = c.pts; ctb[c.i.id]['p' + sy] = c.part; }); });
+    var tri = function (i) { var c = ctb[i.id] || { e: 0, q: 0 }; return c.e + c.q; };
+    var ip = b.indicateurs.slice().sort(function (x, y) { return tri(y) - tri(x); });
+    var colE = sysO.indexOf('e') >= 0, colQ = sysO.indexOf('q') >= 0;
+    h += '<details style="margin-top:8px" open><summary><b>Indicateurs, modes, poids et contribution (ordre décroissant de contribution, ' + ip.length + ' indicateurs)</b></summary>' +
+      '<p class="small muted">Contribution = points apportés par l\'indicateur au score des ' + gP1.length + ' districts Priorité 1 (moyenne) ; la somme des contributions d\'un système donne le score moyen de ces districts. Part = contribution ÷ score.</p><div class="table-wrap"><table class="t"><thead><tr><th class="n">#</th><th>Indicateur</th><th>Composante</th><th>Mode de classement</th><th class="n">Poids effectif</th><th class="n">Poids équité</th>' +
+      (colE ? '<th class="n">Contribution effectif (part)</th>' : '') + (colQ ? '<th class="n">Contribution équité (part)</th>' : '') + '</tr></thead><tbody>' +
+      ip.map(function (i, j) { var c = ctb[i.id] || { e: 0, q: 0, pe: 0, pq: 0 }; return '<tr><td class="n">' + (j + 1) + '</td><td class="wrap"><b>' + esc(i.id) + '</b> ' + esc(i.libelle) + '</td><td>' + esc(comp(i.composante).nom) + '</td><td>' + esc(Optim.NOMS_MODES[i.methode] || i.methode) + (i.methode === 'quantiles' ? ' (' + esc(i.parametre) + ' classes)' : '') + '</td><td class="n">' + fmt(i.poids_effectif, 1) + '</td><td class="n">' + fmt(i.poids_equite, 1) + '</td>' +
+        (colE ? '<td class="n">' + (i.poids_effectif > 0 ? '<b>' + fmt(c.e, 1) + '</b> (' + fmt(c.pe, 1) + ' %)' : '–') + '</td>' : '') + (colQ ? '<td class="n">' + (i.poids_equite > 0 ? '<b>' + fmt(c.q, 1) + '</b> (' + fmt(c.pq, 1) + ' %)' : '–') + '</td>' : '') + '</tr>'; }).join('') + '</tbody></table></div></details>';
     h += '<details style="margin-top:8px"><summary><b>Districts P1 du paramétrage proposé (' + b.p1.length + ')</b></summary><div class="table-wrap" style="max-height:300px"><table class="t"><thead><tr><th>District</th><th>Région</th><th class="n">Zéro dose</th></tr></thead><tbody>' +
       b.p1.map(function (x) { return '<tr><td>' + esc(x.district) + '</td><td>' + esc(x.region) + '</td><td class="n">' + fmt(x.zd, 0) + '</td></tr>'; }).join('') + '</tbody></table></div></details>';
     h += '<details style="margin-top:8px" open><summary><b>Compromis : plus de districts = plus de zéro dose couverts (' + r.front.length + ' points)</b></summary><p class="small muted">Pour chaque nombre de districts P1 obtenu pendant la recherche, la meilleure couverture trouvée avec les mêmes garde-fous. « Afficher » charge ce paramétrage dans le simulateur.</p>' +

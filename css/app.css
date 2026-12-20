@@ -174,3 +174,9 @@ code.lien { display: block; word-break: break-all; background: #f4f6f9; padding:
 
 .cage ul.defile { max-height: 460px; overflow-y: auto; padding-right: 2px; }
 .filtre-cage { margin: 0 0 8px; min-height: 36px !important; padding: 6px 9px !important; }
+.champ-case{display:block;margin:10px 0;padding:8px 10px;border:1px solid #dde3ea;border-radius:8px;font-size:.92em;line-height:1.45}
+.champ-case input{margin-right:6px}
+.pastille{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;vertical-align:middle}
+.barre-contrib{position:relative;height:12px;background:#eef1f5;border-radius:6px;overflow:visible}
+.barre-contrib span{display:block;height:100%;border-radius:6px;opacity:.85}
+.barre-contrib i{position:absolute;top:-3px;width:2px;height:18px;background:#333;margin-left:-1px}
