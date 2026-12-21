@@ -12,7 +12,7 @@ var App = (function () {
     fiche: null, timer: null, sigEtat: '', sigDonnees: '', geo: null
   };
   A.estAdmin = A.mode === 'admin';
-  var VERSION_UI = '1.13.0';
+  var VERSION_UI = '1.13.1';
   A.versionUI = VERSION_UI;
 
   // ------------------------------------------------------------------ utilitaires
@@ -1131,7 +1131,7 @@ var App = (function () {
       if ($('#opt-pc')) o.parComposante = $('#opt-pc').checked;
     };
     $('#opt-det').ontoggle = function () { o.ouvert = this.open; };
-    if ($('#opt-unite')) $('#opt-unite').onchange = function () { var v = $('#opt-pct'); o.unite = this.value; v.value = o.unite === 'nombre' ? (o.nombre || '') : o.pct; v.placeholder = o.unite === 'nombre' ? 'ex. 60000' : 'ex. 50'; };
+    if ($('#opt-unite')) $('#opt-unite').onchange = function () { var v = $('#opt-pct'); o.unite = this.value; v.value = o.unite === 'nombre' ? (o.nombre || '') : o.pct; v.placeholder = o.unite === 'nombre' ? 'ex. 300000' : 'ex. 50'; };
     ['#opt-obj', '#opt-l-ind'].forEach(function (q) { $(q).onchange = function () { lire(); o.res = null; var y = window.scrollY; refaire(); window.scrollTo(0, y); }; });
     // toute erreur est affichée dans le panneau (jamais d'échec silencieux)
     var echec = function (e, b) {
