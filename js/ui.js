@@ -12,7 +12,7 @@ var App = (function () {
     fiche: null, timer: null, sigEtat: '', sigDonnees: '', geo: null
   };
   A.estAdmin = A.mode === 'admin';
-  var VERSION_UI = '1.12.0';
+  var VERSION_UI = '1.12.1';
   A.versionUI = VERSION_UI;
 
   // ------------------------------------------------------------------ utilitaires
@@ -977,9 +977,11 @@ var App = (function () {
     h += blocParametrages();
     h += '<div id="sim-res"></div>';
     m.innerHTML = h;
-    brancherParametrages(m);
     var refaire = function () { rendreSimulation(m); };
-    brancherOptim(m, refaire);
+    // chaque bloc est branché séparément : une erreur dans l'un ne doit pas désactiver les autres boutons
+    [function () { brancherOptim(m, refaire); }, function () { brancherParametrages(m); }].forEach(function (f) {
+      try { f(); } catch (e) { if (window.console) console.error(e); toast('Erreur d\'affichage du simulateur : ' + e.message, 'erreur'); }
+    });
     $$('#sim-mode button').forEach(function (b) { b.onclick = function () { s.mode = b.dataset.m; refaire(); }; });
     if ($('#sim-n')) $('#sim-n').onchange = function () { s.n = Math.max(1, Math.round(Number(this.value) || 1)); refaire(); };
     if ($('#sim-copier')) $('#sim-copier').onclick = function () { var mm = s.mode; s.mode = 'top'; var ids = selectionSim(); s.mode = mm; s.choix = {}; ids.forEach(function (id) { s.choix[id] = true; }); refaire(); };
@@ -1030,7 +1032,7 @@ var App = (function () {
       '<div class="bandeau alerte small"><span class="ico">⚖️</span><div><b>À lire avant d\'utiliser le résultat.</b> Si le seul but est de couvrir le plus de zéro dose, la réponse mathématique est de classer les districts par leur nombre d\'enfants zéro dose et rien d\'autre : les autres indicateurs (équité, surveillance, logistique, qualité des données) perdent leur poids. ' +
       'Les garde-fous ci-dessus (poids minimum et maximum, une composante au moins) empêchent cela. Le résultat est une <b>aide à la discussion</b> : les poids proposés ne reflètent pas un consensus de l\'atelier, et les modes de classement sont choisis pour l\'objectif, pas pour leur sens.</div></div>' +
       '<div class="actions" style="margin-top:10px"><button class="btn primaire" id="opt-go">Lancer la recherche</button><span class="small muted" id="opt-prog"></span></div>' +
-      '<div id="opt-res">' + (o.res ? rendreOptim(o.res, o) : '') + '</div></details></div>';
+      '<div id="opt-res">' + (o.res ? (function () { try { return rendreOptim(o.res, o); } catch (e) { if (window.console) console.error(e); o.res = null; return '<div class="bandeau danger small"><span class="ico">⚠️</span><div>Affichage du résultat impossible : ' + esc(e.message) + '</div></div>'; } })() : '') + '</div></details></div>';
     return h;
   }
   function pc(v) { return fmt(v, 1) + ' %'; }
@@ -1094,7 +1096,23 @@ var App = (function () {
     $('#opt-det').ontoggle = function () { o.ouvert = this.open; };
     if ($('#opt-unite')) $('#opt-unite').onchange = function () { var v = $('#opt-pct'); o.unite = this.value; v.value = o.unite === 'nombre' ? (o.nombre || '') : o.pct; v.placeholder = o.unite === 'nombre' ? 'ex. 60000' : 'ex. 50'; };
     ['#opt-obj', '#opt-l-ind'].forEach(function (q) { $(q).onchange = function () { lire(); o.res = null; var y = window.scrollY; refaire(); window.scrollTo(0, y); }; });
+    // toute erreur est affichée dans le panneau (jamais d'échec silencieux)
+    var echec = function (e, b) {
+      if (b) b.disabled = false;
+      if (window.console) console.error(e);
+      var msg = (e && e.message) ? e.message : String(e), pile = (e && e.stack) ? String(e.stack).split('\n').slice(0, 4).join(' | ') : '';
+      var z = $('#opt-res'), pg = $('#opt-prog');
+      if (pg) pg.textContent = '';
+      if (z) z.innerHTML = '<div class="bandeau danger"><span class="ico">⚠️</span><div><b>La recherche n\'a pas pu aboutir.</b> ' + esc(msg) +
+        '<details style="margin-top:6px"><summary>Détail technique (à copier pour le support)</summary><pre class="small" style="white-space:pre-wrap;user-select:all">' + esc('Version ' + VERSION_UI + ' | Optim ' + (typeof Optim) + ' | ' + msg + ' | ' + pile) + '</pre></details></div></div>';
+      toast('La recherche n\'a pas pu aboutir : ' + msg, 'erreur');
+    };
     $('#opt-go').onclick = function () {
+      var b0 = this;
+      try { lancerOpt.call(b0); } catch (e) { echec(e, b0); }
+    };
+    var lancerOpt = function () {
+      if (typeof Optim === 'undefined') throw new Error('le fichier js/optim.js n\'est pas chargé : vérifiez qu\'il est bien présent sur le site (dossier js), puis rechargez la page (Ctrl+F5).');
       lire();
       if (o.objectif === 'cible' && o.unite === 'nombre' && !(o.nombre > 0)) return toast('Indiquez le nombre d\'enfants zéro dose à couvrir.', 'erreur');
       if (!o.modes && !o.poids && !o.indicateurs && !o.k) return toast('Cochez au moins une chose que l\'application peut changer.', 'erreur');
@@ -1109,19 +1127,29 @@ var App = (function () {
         config: Object.assign({}, A.donnees.config, { k_ecart_type: s.k }), systeme: o.systeme,
         objectif: { type: o.objectif, n: 0, pct: o.pct, nombre: o.unite === 'nombre' ? o.nombre : 0 }, leviers: { modes: o.modes, poids: o.poids, indicateurs: o.indicateurs, k: o.k },
         gardeFous: { wMin: o.wMin, wMax: o.wMax, parComposante: o.parComposante }, iterations: 40000, departs: 8, graine: 7 };
-      var ref = Optim.creer(Object.assign({}, opts, { iterations: 1000 })).resultat().actuel;
-      opts.objectif.n = Number(o.n) > 0 ? Number(o.n) : ref.n;
-      var run = Optim.creer(opts), b = this; b.disabled = true;
-      var pas = function () {
-        var p = run.etape(2500);
-        $('#opt-prog').textContent = 'Recherche… ' + Math.round(100 * p.fait / p.total) + ' %';
-        if (!p.termine) return setTimeout(pas, 0);
-        o.res = run.resultat(); o.resN = opts.objectif.n; b.disabled = false; $('#opt-prog').textContent = '';
-        if (!o.n && o.objectif === 'budget') o.n = '';
-        var y = window.scrollY; refaire(); window.scrollTo(0, y);
-        toast('Recherche terminée.', 'ok');
-      };
-      setTimeout(pas, 0);
+      var b = this; b.disabled = true;
+      $('#opt-prog').textContent = 'Préparation de la recherche (' + cand.length + ' indicateur(s))…';
+      if ($('#opt-res')) $('#opt-res').innerHTML = '';
+      setTimeout(function () {
+        try {
+          var ref = Optim.creer(Object.assign({}, opts, { iterations: 1000 })).resultat().actuel;
+          opts.objectif.n = Number(o.n) > 0 ? Number(o.n) : ref.n;
+          var run = Optim.creer(opts);
+        } catch (e) { return echec(e, b); }
+        var pas = function () {
+          try {
+            var p = run.etape(2500);
+            $('#opt-prog').textContent = 'Recherche… ' + Math.round(100 * p.fait / p.total) + ' %';
+            if (!p.termine) return setTimeout(pas, 0);
+            var res = run.resultat();
+            rendreOptim(res, o); // contrôle de l'affichage avant de redessiner la page
+            o.res = res; o.resN = opts.objectif.n; b.disabled = false; $('#opt-prog').textContent = '';
+            var y = window.scrollY; refaire(); window.scrollTo(0, y);
+            toast('Recherche terminée.', 'ok');
+          } catch (e) { o.res = null; echec(e, b); }
+        };
+        setTimeout(pas, 0);
+      }, 30);
     };
     if ($('#opt-appl')) $('#opt-appl').onclick = function () { chargerIndicateursOpt(o.res.meilleur.indicateurs, o.res.meilleur.k); refaire(); toast('Paramétrage proposé affiché dans le simulateur (sélection libre, poids et modes par indicateur).', 'ok'); };
     $$('[data-opt-front]').forEach(function (bt) { bt.onclick = function () { var p = o.res.front[Number(bt.dataset.optFront)]; chargerIndicateursOpt(p.indicateurs, p.k); refaire(); toast('Paramétrage à ' + p.n + ' districts P1 affiché dans le simulateur.', 'ok'); }; });
