@@ -359,7 +359,7 @@ var Logic = (function () {
         store.write('Composantes', comps);
         store.write('Indicateurs', s.indicateurs.map(function (i, k) {
           return { id: i.id, composante: i.composante, libelle: i.libelle, type: i.type, unite: i.unite, sens: i.sens || '+', source: i.source,
-            actif: 'OUI', retenu: 'NON', methode: 'percentile', parametre: '', poids_effectif: 0, poids_equite: 0, ordre: k + 1 };
+            actif: i.actif === false ? 'NON' : 'OUI', retenu: 'NON', methode: 'percentile', parametre: '', poids_effectif: 0, poids_equite: 0, ordre: k + 1 };
         }));
         store.write('Districts', s.districts.map(function (d) { return { region: d.region, district: d.district, code_carte: d.district }; }));
         store.write('Donnees', s.valeurs.map(function (v) {

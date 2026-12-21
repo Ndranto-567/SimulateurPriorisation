@@ -26,7 +26,7 @@
           '<ul class="small"><li><b>Recharger</b> : affiche la version à jour ; vos modifications non enregistrées sur cette page sont perdues.</li><li><b>Enregistrer quand même</b> : vos choix remplacent ceux de l\'autre personne sur les éléments que vous enregistrez.</li></ul>' +
           '<div class="actions" style="justify-content:flex-end"><button class="btn" id="cf-annuler">Annuler</button><button class="btn" id="cf-recharger">↻ Recharger</button><button class="btn danger" id="cf-forcer">Enregistrer quand même</button></div>', function (v, fermer) {
           $('#cf-annuler', v).onclick = function () { fermer(); }; // la suite (message de succès) n'est pas exécutée
-          $('#cf-recharger', v).onclick = function () { fermer(); A.donnees = null; recharger(); };
+          $('#cf-recharger', v).onclick = function () { fermer(); A.invaliderDonnees(); recharger(); };
           $('#cf-forcer', v).onclick = function () { fermer(); p.forcer = true; A.appel(action, p, btn).then(function (r) { majVersions(r); ok(r); }, ko); };
         });
       });
@@ -40,7 +40,7 @@
   }
   // après le démarrage : préchargement des données en arrière-plan (les onglets s'ouvrent ensuite sans attente)
   A.apresDemarrage = function () { if (Api.url() && !Api.estDemo()) A.chargerDonnees(true).catch(function () { }); };
-  function recharger(vue) { return A.chargerEtat().then(function () { A.donnees = null; A.aller(vue || A.vue); }); }
+  function recharger(vue) { return A.chargerEtat().then(function () { A.invaliderDonnees(); A.aller(vue || A.vue); }); }
 
   // ---------------------------------------------------------------- 0. connexion
   function vueConnexion(m) {
@@ -117,7 +117,7 @@
         $('#sources-res').innerHTML = '<div class="bandeau ' + (ech ? 'danger' : (c.differents ? 'alerte' : 'ok')) + ' small"><span class="ico">' + (ech ? '⚠️' : '✅') + '</span><div>' +
           (ech ? '<b>Formules refusées par Google dans : ' + esc(r.echec.join(', ')) + '.</b> Envoyez-moi une capture de la feuille concernée. ' : '<b>Six feuilles écrites</b> (' + r.lignes.annuelles + ' lignes district × année, ' + r.lignes.districts + ' districts). ') +
           (r.indicateurs ? 'Indicateurs : ' + esc(r.indicateurs.faits.join(', ')) + (r.indicateurs.renommes.length ? ' ; renommé : ' + esc(r.indicateurs.renommes.join(', ')) : '') + ' (' + r.indicateurs.valeurs + ' valeurs' + (r.indicateurs.districts_inconnus.length ? ', districts inconnus ignorés : ' + esc(r.indicateurs.districts_inconnus.join(', ')) : '') + '). ' : '') + 'Contrôle : <b>' + nb(c.ok) + '</b> valeurs identiques à Donnees, <b>' + nb(c.differents) + '</b> différentes, <b>' + nb(c.manquants) + '</b> manquantes (non imputées). Détail : feuille <code>Controle_sources</code>.</div></div>';
-        toast('Données sources écrites.', 'ok'); if (r.indicateurs) A.chargerEtat().then(function () { A.donnees = null; });
+        toast('Données sources écrites.', 'ok'); if (r.indicateurs) A.chargerEtat().then(function () { A.invaliderDonnees(); });
       }, function (e) { toast(e.message, 'erreur'); });
     };
     if ($('#init-seed')) $('#init-seed').onclick = function () {
@@ -417,7 +417,7 @@
                 if (parties.officiel) t.push('paramétrage officiel repris (' + r.officiel + ' retenus)');
                 if (parties.parametrages) t.push(r.parametrages_ajoutes.length + ' paramétrage(s) ajouté(s)');
                 toast('Import terminé : ' + t.join(' ; ') + '.', 'ok');
-                A.donnees = null; recharger();
+                A.invaliderDonnees(); recharger();
               }).catch(function () { });
             };
           });
@@ -687,7 +687,7 @@
         .then(function () { return adm('sauverConfig', { config: { k_ecart_type: s.k } }); })
         .then(function () { return adm('sauverMethodes', { methodes: inds.map(function (i) { return { indicateur: i.id, methode: i.methode, parametre: i.parametre, sens: i.sens }; }) }); })
         .then(function () { return adm('sauverPoids', { poids: poids, valider: false }); })
-        .then(function () { toast('Simulation appliquée au Google Sheet.', 'ok'); A.chargerEtat().then(function () { A.donnees = null; }); })
+        .then(function () { toast('Simulation appliquée au Google Sheet.', 'ok'); A.chargerEtat().then(function () { A.invaliderDonnees(); }); })
         .catch(function () { });
     });
   };

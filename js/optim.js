@@ -278,11 +278,13 @@ var Optim = (function () {
       // ne garder que les points efficaces (aucun autre point avec moins de districts et plus de zéro dose)
       var eff = [], best = -1;
       f.forEach(function (p) { if (p.n > 0 && p.zd > best) { eff.push(p); best = p.zd; } });
+      // districts P1 de chaque point (pour additionner d'autres données, ex. la cible 0-11 mois)
+      eff.forEach(function (p) { p.p1 = controle(p.indicateurs, p.k).p1.map(function (x) { return x.district; }); });
       var atteint = obj.type === 'cible' ? ctl.pct >= ciblePct - 1e-9 : ctl.n <= (Number(obj.n) || 1);
       var nMin = obj.type === 'cible' ? nPourPct(ciblePct) : null, czd = classementZD();
       return {
         meilleur: { indicateurs: inds, k: meilleur.cf.k, n: ctl.n, zd: ctl.zd, pct: ctl.pct, p1: ctl.p1, plafond: plafond(ctl.n), objectif_atteint: atteint },
-        actuel: { indicateurs: indsActuels, k: depart.k, n: ctlActuel.n, zd: ctlActuel.zd, pct: ctlActuel.pct, plafond: plafond(ctlActuel.n) },
+        actuel: { indicateurs: indsActuels, k: depart.k, n: ctlActuel.n, zd: ctlActuel.zd, pct: ctlActuel.pct, plafond: plafond(ctlActuel.n), p1: ctlActuel.p1 },
         cible: obj.type === 'cible' ? { pct: ciblePct, nombre: zdTot * ciblePct / 100, n_min: nMin, districts_min: czd.slice(0, nMin) } : null,
         classement_zd: czd,
         front: eff, zd_total: zdTot, zd_manquants: zdManquants, zd_negatifs: zdNegatifs, nb_evaluations: nbEval, n_districts: nD,

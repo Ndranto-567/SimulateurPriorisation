@@ -12,7 +12,7 @@ var App = (function () {
     fiche: null, timer: null, sigEtat: '', sigDonnees: '', geo: null
   };
   A.estAdmin = A.mode === 'admin';
-  var VERSION_UI = '1.12.2';
+  var VERSION_UI = '1.13.0';
   A.versionUI = VERSION_UI;
 
   // ------------------------------------------------------------------ utilitaires
@@ -91,6 +91,9 @@ var App = (function () {
     try { localStorage.setItem(cleCache(t), JSON.stringify({ t: Date.now(), v: v })); } catch (x) { try { localStorage.removeItem(cleCache(t)); } catch (y) { /* plein */ } }
   }
   A.tc = { etat: 0, donnees: 0 };
+  // données à relire après un enregistrement : on garde l'objet en mémoire (une vue ouverte, comme le simulateur,
+  // continue de fonctionner) et la prochaine demande relit tout le Google Sheet
+  A.invaliderDonnees = function () { A.tc.donnees = 0; if (A.donnees) A.donnees.revision = 'perime'; };
   // chaque réponse du serveur annonce la révision actuelle des données (état, votes, enregistrements…) :
   // si elle est égale à celle des données en mémoire, inutile de les redemander
   if (Api.surReponse) Api.surReponse(function (r) {
@@ -656,12 +659,14 @@ var App = (function () {
     // indicateur de référence pour la part des enfants zéro dose (recommandation Gavi)
     var tous = d.indicateurs;
     if (!A.tb.refZD) { var zd = tous.filter(function (i) { return /zéro dose/i.test(i.libelle) && /effectif/i.test(i.type); })[0]; A.tb.refZD = zd ? zd.id : ''; }
-    var part = null;
+    var part = null, zdP1 = 0, zdTot = 0;
     if (A.tb.refZD) {
       var tot = 0, p1 = 0;
       d.valeurs.forEach(function (v) { if (v[1] === A.tb.refZD && typeof v[2] === 'number') { tot += v[2]; if (parNom[v[0]] && parNom[v[0]][k[1]] === 'Priorité 1') p1 += v[2]; } });
-      part = tot ? 100 * p1 / tot : null;
+      part = tot ? 100 * p1 / tot : null; zdP1 = p1; zdTot = tot;
     }
+    var cib = cibleRef(d), nomsP1 = res.lignes.filter(function (l) { return l[k[1]] === 'Priorité 1'; }).map(function (l) { return l.district; });
+    var cibP1 = cib ? cib.somme(nomsP1) : 0;
     var h = '';
     if (sim) h += '<div class="bandeau info"><span class="ico">🧪</span><div><b>Simulation</b> avec ' + inds.length + ' indicateur(s) : ce résultat n\'est pas enregistré dans le Google Sheet.</div></div>';
     else if (Math.abs(te - 100) > .01 || Math.abs(tq - 100) > .01) h += '<div class="bandeau alerte"><span class="ico">⚠️</span><div>Les poids ne totalisent pas 100 (effectif : ' + fmt(te, 2) + ', équité : ' + fmt(tq, 2) + '). Le classement est provisoire.</div></div>';
@@ -712,7 +717,8 @@ var App = (function () {
     h += '<div class="kpis"><div class="kpi"><div class="v" style="color:var(--p1)">' + nb['Priorité 1'] + '</div><div class="l">districts Priorité 1</div></div>' +
       '<div class="kpi"><div class="v" style="color:#b7791f">' + nb['Priorité 2'] + '</div><div class="l">districts Priorité 2</div></div>' +
       '<div class="kpi"><div class="v" style="color:#8a7440">' + nb['Priorité 3'] + '</div><div class="l">districts Priorité 3</div></div>' +
-      (part !== null ? '<div class="kpi"><div class="v">' + fmt(part, 1) + ' %</div><div class="l">des enfants zéro dose (' + esc(A.tb.refZD) + ') vivent dans les districts Priorité 1</div></div>' : '') +
+      (part !== null ? '<div class="kpi" id="kpi-zd" title="Somme des valeurs de l\'indicateur telles qu\'elles sont dans les données (valeurs négatives comprises, comme dans le classeur). La recherche automatique, elle, compte les valeurs négatives pour 0 : ses totaux peuvent donc différer légèrement."><div class="v">' + fmt(zdP1, 0) + ' <span style="font-size:.6em">(' + fmt(part, 1) + ' %)</span></div><div class="l">enfants zéro dose (' + esc(A.tb.refZD) + ') dans les districts Priorité 1, sur ' + fmt(zdTot, 0) + '</div></div>' : '') +
+      (cib ? '<div class="kpi" id="kpi-cible"><div class="v">' + fmt(cibP1, 0) + ' <span style="font-size:.6em">(' + fmt(100 * cibP1 / cib.total, 1) + ' %)</span></div><div class="l">enfants cibles 0-11 mois (' + esc(cib.id) + ') dans les districts Priorité 1, sur ' + fmt(cib.total, 0) + (cib.src === 'integre' ? ' <span title="I62 pas encore dans le Google Sheet : valeurs calculées depuis les sources du classeur">*</span>' : '') + '</div></div>' : '') +
       (nb['Données insuffisantes'] ? '<div class="kpi"><div class="v">' + nb['Données insuffisantes'] + '</div><div class="l">sans score</div></div>' : '') + '</div>';
     h += blocContributions(res, inds, cfg, k);
     var indsOrd = ordreContrib(res, inds, cfg, k);
@@ -775,7 +781,7 @@ var App = (function () {
       $$('[data-voir]', z).forEach(function (b) { b.onclick = function () { A.tb.scenario = b.dataset.voir; A.tb.tri = 'rang'; A.tb.sens = 1; rendreTableau(m, sim); }; });
     };
     if ($('#actualiser')) $('#actualiser').onclick = function () { var b = this; occupe(b, chargerEtat().then(function () { return chargerDonnees('complet'); })).then(function () { rendreTableau(m); toast('Données relues dans le Google Sheet.', 'ok'); }).catch(function (e) { toast(e.message, 'erreur'); }); };
-    if ($('#regen')) $('#regen').onclick = function () { appel('genererFormules', { cle: A.cleAdmin ? A.cleAdmin() : '' }, this).then(function (r) { var sx = r && r.calculs && r.calculs.syntaxe; toast(sx === 'echec' ? 'Feuille « Calculs » régénérée, mais Google refuse encore les formules : copiez le bloc Diagnostic.' : 'Feuille « Calculs » régénérée' + (sx === 'regional' ? ' (formules écrites en syntaxe française « ; »).' : '.'), sx === 'echec' ? 'erreur' : 'ok'); A.donnees = null; vueTableau(m); }).catch(function () { }); };
+    if ($('#regen')) $('#regen').onclick = function () { appel('genererFormules', { cle: A.cleAdmin ? A.cleAdmin() : '' }, this).then(function (r) { var sx = r && r.calculs && r.calculs.syntaxe; toast(sx === 'echec' ? 'Feuille « Calculs » régénérée, mais Google refuse encore les formules : copiez le bloc Diagnostic.' : 'Feuille « Calculs » régénérée' + (sx === 'regional' ? ' (formules écrites en syntaxe française « ; »).' : '.'), sx === 'echec' ? 'erreur' : 'ok'); A.invaliderDonnees(); vueTableau(m); }).catch(function () { }); };
     if (A.geo) brancherCarte(parNom, k, inds, cfg);
   }
 
@@ -848,8 +854,9 @@ var App = (function () {
     var stats = SCENARIOS.map(function (s) {
       var p1 = res.lignes.filter(function (l) { return l[s.cles[1]] === 'Priorité 1'; }).sort(function (a, b) { return a[s.cles[2]] - b[s.cles[2]]; });
       var cz = 0; p1.forEach(function (l) { cz += zd[l.district] || 0; });
-      return { s: s, p1: p1, part: tot ? 100 * cz / tot : null, parDistrict: p1.length && tot ? 100 * cz / tot / p1.length : null };
+      return { s: s, p1: p1, zd: cz, part: tot ? 100 * cz / tot : null, parDistrict: p1.length && tot ? 100 * cz / tot / p1.length : null };
     });
+    var cib = cibleRef(d);
     var maxPart = Math.max.apply(null, stats.map(function (x) { return x.part || 0; }));
     var maxEff = Math.max.apply(null, stats.map(function (x) { return x.parDistrict || 0; }));
     return '<p class="small muted" style="margin:10px 0 6px">Pour chaque scénario : nombre de districts Priorité 1, part des enfants zéro dose' + (ref ? ' (' + esc(ref) + ')' : '') + ' qu\'ils regroupent, part moyenne par district retenu (efficience), et districts Priorité 1 du mieux classé au moins bien classé. ' +
@@ -857,7 +864,8 @@ var App = (function () {
       stats.map(function (x) {
         return '<div class="carte" style="margin:0;border-top:4px solid var(--p1)"><h4>' + esc(x.s.nom) + '</h4>' +
           '<div class="small"><b>' + x.p1.length + '</b> districts Priorité 1</div>' +
-          (x.part !== null ? '<div class="small"><b>' + fmt(x.part, 1) + ' %</b> des enfants zéro dose' + (x.part === maxPart && maxPart > 0 ? ' 🥇' : '') + '</div><div class="small"><b>' + fmt(x.parDistrict, 2) + ' %</b> par district retenu' + (x.parDistrict === maxEff && maxEff > 0 ? ' 🥇' : '') + '</div>' : '') +
+          (x.part !== null ? '<div class="small"><b>' + fmt(x.zd, 0) + '</b> enfants zéro dose (<b>' + fmt(x.part, 1) + ' %</b>)' + (x.part === maxPart && maxPart > 0 ? ' 🥇' : '') + '</div>' +
+            (cib ? '<div class="small"><b>' + fmt(cib.somme(x.p1), 0) + '</b> enfants cibles 0-11 mois (<b>' + pc(100 * cib.somme(x.p1) / cib.total) + '</b>)</div>' : '') + '<div class="small"><b>' + fmt(x.parDistrict, 2) + ' %</b> des zéro dose par district retenu' + (x.parDistrict === maxEff && maxEff > 0 ? ' 🥇' : '') + '</div>' : '') +
           '<ol class="small" style="margin:8px 0 8px 18px;padding:0;max-height:260px;overflow:auto">' + x.p1.map(function (l) { return '<li>' + esc(l.district) + ' <span class="muted">(' + fmt(l[x.s.cles[0]], combinee(x.s.id) ? 2 : 1) + ')</span></li>'; }).join('') + '</ol>' +
           (x.p1.length ? '' : '<p class="small muted">Aucun district Priorité 1.</p>') +
           '<button class="btn petit" data-voir="' + x.s.id + '">Afficher ce scénario</button></div>';
@@ -1039,21 +1047,46 @@ var App = (function () {
     return h;
   }
   function pc(v) { return fmt(v, 1) + ' %'; }
+  // ---- cible 0-11 mois (I62) : prise dans le Google Sheet si elle y est, sinon valeurs intégrées (data/cible.js, calculées depuis les sources)
+  function cibleRef(d) {
+    d = d || A.donnees; if (!d || !d.districts) return null;
+    var ind = (d.indicateurs || []).filter(function (i) { return i.id === 'I62' || /^cible\b/i.test(i.libelle || ''); })[0];
+    var par = {}, n = 0, src = 'sheet';
+    if (ind) (d.valeurs || []).forEach(function (v) { if (v[1] === ind.id && typeof v[2] === 'number' && isFinite(v[2])) { par[v[0]] = v[2]; n++; } });
+    if (!n) {
+      var w = window.PEV_CIBLE; if (!w || !w.valeurs) return null;
+      par = w.valeurs; src = 'integre'; ind = { id: w.id, libelle: w.libelle };
+    }
+    var tot = 0, manq = [];
+    d.districts.forEach(function (x) { var v = par[x.district]; if (typeof v === 'number') tot += Math.max(0, v); else manq.push(x.district); });
+    if (!(tot > 0)) return null;
+    return { id: ind.id, libelle: ind.libelle, src: src, par: par, total: tot, manquants: manq,
+      somme: function (noms) { var t = 0; (noms || []).forEach(function (nm) { var v = par[typeof nm === 'string' ? nm : nm.district]; if (typeof v === 'number' && v > 0) t += v; }); return t; } };
+  }
+  function cibleTxt(c, noms) { var t = c.somme(noms); return fmt(t, 0) + ' (' + pc(100 * t / c.total) + ')'; }
+  function cibleNote(c) {
+    if (!c) return '<p class="small muted">Cible 0-11 mois : aucune donnée disponible (indicateur I62 absent) ; rien n\'est estimé.</p>';
+    return '<p class="small muted">Cible 0-11 mois (' + esc(c.id) + ') : cible annuelle 2026 complète (janvier à décembre) = population 2026 × 3,58 % ; total ' + fmt(c.total, 0) + ' enfants. ' +
+      (c.src === 'integre' ? 'Valeurs <b>intégrées à l\'application</b> (calculées depuis les sources du classeur) car ' + esc(c.id) + ' n\'est pas encore dans le Google Sheet' + (A.estAdmin ? ' : importez livraisons/indicateur_cible_0_11.json (Indicateurs & données › Importer)' : '') + '. ' : '') +
+      (c.manquants.length ? 'Sans valeur (comptés 0) : ' + esc(c.manquants.join(', ')) + '.' : '') + '</p>';
+  }
   function rendreOptim(r, o) {
-    var b = r.meilleur, a = r.actuel, zdt = r.zd_total;
+    var b = r.meilleur, a = r.actuel, zdt = r.zd_total, cib = cibleRef();
+    var cCols = function (l) { if (!cib) return ''; var t = cib.somme(l); return '<td class="n">' + fmt(t, 0) + '</td><td class="n">' + pc(100 * t / cib.total) + '</td>'; };
     var nomSys = { union: 'union', effectif: 'orienté effectif', equite: 'orienté équité' }[o.systeme];
     var h = '<h4 style="margin-top:14px">Résultat (classement ' + nomSys + ', ' + fmt(r.nb_evaluations, 0) + ' paramétrages essayés)</h4>' +
       (r.cible ? '<div class="bandeau ok"><span class="ico">🎯</span><div><b>Objectif : couvrir ' + pc(r.cible.pct) + ' des zéro dose, soit ' + fmt(r.cible.nombre, 0) + ' enfants sur ' + fmt(zdt, 0) + '.</b><br>' +
         'Minimum possible : <b>' + r.cible.n_min + ' districts</b> (' + pc(100 * r.cible.n_min / r.n_districts) + ' des districts) — ce sont les ' + r.cible.n_min + ' districts qui ont le plus d\'enfants zéro dose (liste ci-dessous). ' +
-        'Avec les indicateurs et les garde-fous choisis, le meilleur paramétrage trouvé classe <b>' + b.n + ' districts</b> en Priorité 1 pour ' + pc(b.pct) + ' des zéro dose' + (b.k !== a.k ? ' (k = ' + fmt(b.k, 2) + ')' : '') + (b.objectif_atteint ? '' : ', <b>sans atteindre l\'objectif</b>') + '.</div></div>' : '') +
+        'Avec les indicateurs et les garde-fous choisis, le meilleur paramétrage trouvé classe <b>' + b.n + ' districts</b> en Priorité 1 pour ' + pc(b.pct) + ' des zéro dose' + (b.k !== a.k ? ' (k = ' + fmt(b.k, 2) + ')' : '') + (b.objectif_atteint ? '' : ', <b>sans atteindre l\'objectif</b>') + '.' +
+        (cib ? '<br>Cible 0-11 mois : les ' + r.cible.n_min + ' districts du minimum regroupent <b>' + cibleTxt(cib, r.cible.districts_min) + '</b> enfants cibles ; les ' + b.n + ' districts P1 proposés en regroupent <b>' + cibleTxt(cib, b.p1) + '</b>, sur ' + fmt(cib.total, 0) + '.' : '') + '</div></div>' : '') +
       (b.objectif_atteint ? '' : '<div class="bandeau danger small"><span class="ico">⚠️</span><div>Objectif non atteint avec ces garde-fous : voici le paramétrage le plus proche. Essayez d\'assouplir les poids minimum ou maximum, ou un autre N / X.</div></div>') +
-      '<div class="table-wrap"><table class="t"><thead><tr><th></th><th class="n">Districts P1</th><th class="n">% des districts</th><th class="n">Zéro dose couverts</th><th class="n">% des zéro dose</th><th class="n">Référence : les mêmes nombre de districts ayant le plus de zéro dose</th></tr></thead><tbody>' +
-      '<tr><td>Paramétrage actuel du simulateur</td><td class="n">' + a.n + '</td><td class="n">' + pc(100 * a.n / r.n_districts) + '</td><td class="n">' + fmt(a.zd, 0) + '</td><td class="n">' + pc(a.pct) + '</td><td class="n">' + pc(a.plafond) + '</td></tr>' +
-      '<tr><td><b>Paramétrage proposé</b>' + (b.k !== a.k ? ' <span class="small muted">(k = ' + fmt(b.k, 2) + ')</span>' : '') + '</td><td class="n"><b>' + b.n + '</b></td><td class="n">' + pc(100 * b.n / r.n_districts) + '</td><td class="n"><b>' + fmt(b.zd, 0) + '</b></td><td class="n"><b>' + pc(b.pct) + '</b></td><td class="n">' + pc(b.plafond) + '</td></tr>' +
+      '<div class="table-wrap"><table class="t"><thead><tr><th></th><th class="n">Districts P1</th><th class="n">% des districts</th><th class="n">Zéro dose couverts</th><th class="n">% des zéro dose</th>' + (cib ? '<th class="n">Cible 0-11 mois couverte</th><th class="n">% de la cible</th>' : '') + '<th class="n">Référence : les mêmes nombre de districts ayant le plus de zéro dose</th></tr></thead><tbody>' +
+      '<tr><td>Paramétrage actuel du simulateur</td><td class="n">' + a.n + '</td><td class="n">' + pc(100 * a.n / r.n_districts) + '</td><td class="n">' + fmt(a.zd, 0) + '</td><td class="n">' + pc(a.pct) + '</td>' + (cib ? (a.p1 ? cCols(a.p1) : '<td class="n muted">–</td><td class="n muted">–</td>') : '') + '<td class="n">' + pc(a.plafond) + '</td></tr>' +
+      '<tr><td><b>Paramétrage proposé</b>' + (b.k !== a.k ? ' <span class="small muted">(k = ' + fmt(b.k, 2) + ')</span>' : '') + '</td><td class="n"><b>' + b.n + '</b></td><td class="n">' + pc(100 * b.n / r.n_districts) + '</td><td class="n"><b>' + fmt(b.zd, 0) + '</b></td><td class="n"><b>' + pc(b.pct) + '</b></td>' + cCols(b.p1) + '<td class="n">' + pc(b.plafond) + '</td></tr>' +
       '</tbody></table></div><p class="small muted">Total des zéro dose (' + esc(o.zd) + ') : ' + fmt(zdt, 0) + ' dans ' + r.n_districts + ' districts' + (r.zd_manquants.length ? ' ; valeur manquante (comptée 0) pour : ' + esc(r.zd_manquants.join(', ')) : '') + (r.zd_negatifs && r.zd_negatifs.length ? ' ; valeur négative (couverture calculée supérieure à 100 %), comptée 0 pour ' + r.zd_negatifs.length + ' district(s) : ' + esc(r.zd_negatifs.join(', ')) : '') + '. ' +
-      'La dernière colonne est un plafond : aucun paramétrage ne peut couvrir plus de zéro dose avec le même nombre de districts.' + '' + '</p>' +
-      (r.cible ? '<details style="margin:8px 0"><summary><b>Les ' + r.cible.n_min + ' districts qui suffisent à atteindre l\'objectif (plus de zéro dose d\'abord, avec le cumul)</b></summary><div class="table-wrap" style="max-height:320px"><table class="t"><thead><tr><th class="n">#</th><th>District</th><th>Région</th><th class="n">Zéro dose</th><th class="n">Cumul</th><th class="n">% cumulé</th><th>P1 du paramétrage proposé ?</th></tr></thead><tbody>' +
-        r.cible.districts_min.map(function (x) { var dansP1 = b.p1.some(function (p) { return p.district === x.district; }); return '<tr><td class="n">' + x.rang + '</td><td>' + esc(x.district) + '</td><td>' + esc(x.region) + '</td><td class="n">' + fmt(x.zd, 0) + '</td><td class="n">' + fmt(x.cumul, 0) + '</td><td class="n">' + pc(x.pct_cumul) + '</td><td>' + (dansP1 ? '✓' : '<span class="muted">non</span>') + '</td></tr>'; }).join('') +
+      'La dernière colonne est un plafond : aucun paramétrage ne peut couvrir plus de zéro dose avec le même nombre de districts.' + '' + '</p>' + cibleNote(cib) +
+      (r.cible ? '<details style="margin:8px 0"><summary><b>Les ' + r.cible.n_min + ' districts qui suffisent à atteindre l\'objectif (plus de zéro dose d\'abord, avec le cumul)</b></summary><div class="table-wrap" style="max-height:320px"><table class="t"><thead><tr><th class="n">#</th><th>District</th><th>Région</th><th class="n">Zéro dose</th><th class="n">Cumul</th><th class="n">% cumulé</th>' + (cib ? '<th class="n">Cible 0-11 mois</th><th class="n">Cumul cible</th><th class="n">% cumulé de la cible</th>' : '') + '<th>P1 du paramétrage proposé ?</th></tr></thead><tbody>' +
+        (function () { var cc = 0; return r.cible.districts_min.map(function (x) { var dansP1 = b.p1.some(function (p) { return p.district === x.district; }); var cv = cib ? cib.somme([x.district]) : 0; cc += cv; return '<tr><td class="n">' + x.rang + '</td><td>' + esc(x.district) + '</td><td>' + esc(x.region) + '</td><td class="n">' + fmt(x.zd, 0) + '</td><td class="n">' + fmt(x.cumul, 0) + '</td><td class="n">' + pc(x.pct_cumul) + '</td>' + (cib ? '<td class="n">' + fmt(cv, 0) + '</td><td class="n">' + fmt(cc, 0) + '</td><td class="n">' + pc(100 * cc / cib.total) + '</td>' : '') + '<td>' + (dansP1 ? '✓' : '<span class="muted">non</span>') + '</td></tr>'; }).join(''); })() +
         '</tbody></table></div><p class="small muted">Cette liste répond directement à « combien de districts au minimum ? ». Elle ne tient compte que des zéro dose ; le paramétrage proposé, lui, garde les autres indicateurs selon les garde-fous.</p></details>' : '') +
       '<div class="actions"><button class="btn primaire" id="opt-appl">Afficher ce paramétrage dans le simulateur</button><span class="small muted">Vous pourrez ensuite l\'enregistrer sous un nom' + (A.estAdmin ? ' ou l\'appliquer au Google Sheet' : '') + '.</span></div>';
     // contribution de chaque indicateur au score des districts P1 du paramétrage proposé (points du score 0-100)
@@ -1071,11 +1104,12 @@ var App = (function () {
       (colE ? '<th class="n">Contribution effectif (part)</th>' : '') + (colQ ? '<th class="n">Contribution équité (part)</th>' : '') + '</tr></thead><tbody>' +
       ip.map(function (i, j) { var c = ctb[i.id] || { e: 0, q: 0, pe: 0, pq: 0 }; return '<tr><td class="n">' + (j + 1) + '</td><td class="wrap"><b>' + esc(i.id) + '</b> ' + esc(i.libelle) + '</td><td>' + esc(comp(i.composante).nom) + '</td><td>' + esc(Optim.NOMS_MODES[i.methode] || i.methode) + (i.methode === 'quantiles' ? ' (' + esc(i.parametre) + ' classes)' : '') + '</td><td class="n">' + fmt(i.poids_effectif, 1) + '</td><td class="n">' + fmt(i.poids_equite, 1) + '</td>' +
         (colE ? '<td class="n">' + (i.poids_effectif > 0 ? '<b>' + fmt(c.e, 1) + '</b> (' + fmt(c.pe, 1) + ' %)' : '–') + '</td>' : '') + (colQ ? '<td class="n">' + (i.poids_equite > 0 ? '<b>' + fmt(c.q, 1) + '</b> (' + fmt(c.pq, 1) + ' %)' : '–') + '</td>' : '') + '</tr>'; }).join('') + '</tbody></table></div></details>';
-    h += '<details style="margin-top:8px"><summary><b>Districts P1 du paramétrage proposé (' + b.p1.length + ')</b></summary><div class="table-wrap" style="max-height:300px"><table class="t"><thead><tr><th>District</th><th>Région</th><th class="n">Zéro dose</th></tr></thead><tbody>' +
-      b.p1.map(function (x) { return '<tr><td>' + esc(x.district) + '</td><td>' + esc(x.region) + '</td><td class="n">' + fmt(x.zd, 0) + '</td></tr>'; }).join('') + '</tbody></table></div></details>';
+    h += '<details style="margin-top:8px"><summary><b>Districts P1 du paramétrage proposé (' + b.p1.length + ')</b></summary><div class="table-wrap" style="max-height:300px"><table class="t"><thead><tr><th>District</th><th>Région</th><th class="n">Zéro dose</th>' + (cib ? '<th class="n">Cible 0-11 mois</th>' : '') + '</tr></thead><tbody>' +
+      b.p1.map(function (x) { return '<tr><td>' + esc(x.district) + '</td><td>' + esc(x.region) + '</td><td class="n">' + fmt(x.zd, 0) + '</td>' + (cib ? '<td class="n">' + fmt(cib.somme([x.district]), 0) + '</td>' : '') + '</tr>'; }).join('') +
+      '<tr><td colspan="2"><b>Total</b></td><td class="n"><b>' + fmt(b.zd, 0) + ' (' + pc(b.pct) + ')</b></td>' + (cib ? '<td class="n"><b>' + cibleTxt(cib, b.p1) + '</b></td>' : '') + '</tr></tbody></table></div></details>';
     h += '<details style="margin-top:8px" open><summary><b>Compromis : plus de districts = plus de zéro dose couverts (' + r.front.length + ' points)</b></summary><p class="small muted">Pour chaque nombre de districts P1 obtenu pendant la recherche, la meilleure couverture trouvée avec les mêmes garde-fous. « Afficher » charge ce paramétrage dans le simulateur.</p>' +
-      '<div class="table-wrap" style="max-height:320px"><table class="t"><thead><tr><th class="n">Districts P1</th><th class="n">% des zéro dose</th><th class="n">Plafond</th><th class="n">Zéro dose par district P1</th>' + (o.k ? '<th class="n">k</th>' : '') + '<th></th></tr></thead><tbody>' +
-      r.front.map(function (p, j) { return '<tr><td class="n">' + p.n + '</td><td class="n">' + pc(p.pct) + '</td><td class="n">' + pc(p.plafond) + '</td><td class="n">' + fmt(p.zd / p.n, 0) + '</td>' + (o.k ? '<td class="n">' + fmt(p.k, 2) + '</td>' : '') + '<td><button class="btn petit" data-opt-front="' + j + '">Afficher</button></td></tr>'; }).join('') + '</tbody></table></div></details>';
+      '<div class="table-wrap" style="max-height:320px"><table class="t"><thead><tr><th class="n">Districts P1</th><th class="n">Zéro dose couverts</th><th class="n">% des zéro dose</th>' + (cib ? '<th class="n">Cible 0-11 mois couverte</th><th class="n">% de la cible</th>' : '') + '<th class="n">Plafond</th><th class="n">Zéro dose par district P1</th>' + (o.k ? '<th class="n">k</th>' : '') + '<th></th></tr></thead><tbody>' +
+      r.front.map(function (p, j) { return '<tr><td class="n">' + p.n + '</td><td class="n">' + fmt(p.zd, 0) + '</td><td class="n">' + pc(p.pct) + '</td>' + (cib ? (p.p1 ? cCols(p.p1) : '<td class="n muted">–</td><td class="n muted">–</td>') : '') + '<td class="n">' + pc(p.plafond) + '</td><td class="n">' + fmt(p.zd / p.n, 0) + '</td>' + (o.k ? '<td class="n">' + fmt(p.k, 2) + '</td>' : '') + '<td><button class="btn petit" data-opt-front="' + j + '">Afficher</button></td></tr>'; }).join('') + '</tbody></table></div></details>';
     return h;
   }
   function chargerIndicateursOpt(inds, kk) {
@@ -1116,6 +1150,11 @@ var App = (function () {
     };
     var lancerOpt = function () {
       if (typeof Optim === 'undefined') throw new Error('le fichier js/optim.js n\'est pas chargé : vérifiez qu\'il est bien présent sur le site (dossier js), puis rechargez la page (Ctrl+F5).');
+      if (!A.donnees) { // données pas encore (re)chargées : on les charge puis on lance
+        var b1 = this; b1.disabled = true; $('#opt-prog').textContent = 'Chargement des données…';
+        chargerDonnees(true).then(function () { b1.disabled = false; try { lancerOpt.call(b1); } catch (e) { echec(e, b1); } }, function (e) { echec(e, b1); });
+        return;
+      }
       lire();
       if (o.objectif === 'cible' && o.unite === 'nombre' && !(o.nombre > 0)) return toast('Indiquez le nombre d\'enfants zéro dose à couvrir.', 'erreur');
       if (!o.modes && !o.poids && !o.indicateurs && !o.k) return toast('Cochez au moins une chose que l\'application peut changer.', 'erreur');
@@ -1370,6 +1409,7 @@ var App = (function () {
   A.comp = comp; A.ind = ind; A.retenus = retenus; A.couleur = couleur; A.chargerEtat = chargerEtat; A.chargerDonnees = chargerDonnees;
   A.enregistrerVue = enregistrerVue; A.aller = aller; A.demarrer = demarrer; A.init = init; A.cartesMethodes = cartesMethodes; A.nomMethode = nomMethode;
   A.indicateursSim = function () { return indicateursSim(); };
+  A.cibleRef = function (d) { return cibleRef(d); };
   A.listeResultats = listeResultats; A.vueResultats = vueResultats; A.demarrerSuivi = demarrerSuivi; A.construireOnglets = construireOnglets;
   return A;
 })();
