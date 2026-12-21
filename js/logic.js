@@ -718,7 +718,7 @@ var Logic = (function () {
           if (i.retenu) bilan.officiel++;
         });
         store.setConfig({ parametres_valides: 'NON', maj: store.now() });
-        if (sv.config && num(sv.config.k_ecart_type, NaN) > 0) store.setConfig({ k_ecart_type: num(sv.config.k_ecart_type, 1) });
+        if (sv.config && num(sv.config.k_ecart_type, NaN) >= 0) store.setConfig({ k_ecart_type: num(sv.config.k_ecart_type, 1) });
       }
       if (pa.indicateurs || pa.officiel) store.write('Indicateurs', inds);
       if (pa.valeurs) {

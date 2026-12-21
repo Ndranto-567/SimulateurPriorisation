@@ -12,7 +12,7 @@ var App = (function () {
     fiche: null, timer: null, sigEtat: '', sigDonnees: '', geo: null
   };
   A.estAdmin = A.mode === 'admin';
-  var VERSION_UI = '1.13.1';
+  var VERSION_UI = '1.13.2';
   A.versionUI = VERSION_UI;
 
   // ------------------------------------------------------------------ utilitaires
@@ -895,7 +895,7 @@ var App = (function () {
     A.etat.composantes.forEach(function (c, k) { axes[c.id] = [50, 20, 15, 15][k] || 10; });
     var choix = {};
     retenus().forEach(function (i) { choix[i.id] = true; });
-    A.sim = { mode: 'top', n: 1, choix: choix, poids: 'composante', axes: axes, methode: 'indicateur', k: Number(A.etat.config.k_ecart_type) || 1, ouvertes: {} };
+    A.sim = { mode: 'top', n: 1, choix: choix, poids: 'composante', axes: axes, methode: 'indicateur', k: kVal(A.etat.config.k_ecart_type, 1), ouvertes: {} };
   }
   function classementComp(cid) {
     var rc = (A.etat.resultats.composantes || []).filter(function (x) { return x.composante === cid; })[0];
@@ -1002,7 +1002,7 @@ var App = (function () {
     $$('.sim-filtre').forEach(function (f) { f.oninput = function () { var q = f.value.toLowerCase(); $$('tr[data-lib]', f.parentNode).forEach(function (tr) { tr.style.display = tr.dataset.lib.indexOf(q) >= 0 ? '' : 'none'; }); }; });
     $('#sim-poids').onchange = function () { s.poids = this.value; refaire(); };
     $('#sim-meth').onchange = function () { s.methode = this.value; refaire(); };
-    $('#sim-k').onchange = function () { s.k = Number(this.value) || 1; refaire(); };
+    $('#sim-k').onchange = function () { s.k = kVal(this.value, 1); refaire(); };
     $$('[data-sax]').forEach(function (x) { x.onchange = function () { s.axes[x.dataset.sax] = Number(x.value) || 0; refaire(); }; });
     var inds = indicateursSim();
     rendreTableau($('#sim-res'), { inds: inds, k: s.k });
@@ -1047,6 +1047,8 @@ var App = (function () {
     return h;
   }
   function pc(v) { return fmt(v, 1) + ' %'; }
+  // k peut valoir 0 (P1 = score ≥ moyenne) : ne jamais le remplacer par la valeur par défaut parce qu'il est « faux »
+  function kVal(v, d) { var x = Number(v); return v !== '' && v !== null && v !== undefined && isFinite(x) && x >= 0 ? x : d; }
   // ---- cible 0-11 mois (I62) : prise dans le Google Sheet si elle y est, sinon valeurs intégrées (data/cible.js, calculées depuis les sources)
   function cibleRef(d) {
     d = d || A.donnees; if (!d || !d.districts) return null;
@@ -1107,10 +1109,30 @@ var App = (function () {
     h += '<details style="margin-top:8px"><summary><b>Districts P1 du paramétrage proposé (' + b.p1.length + ')</b></summary><div class="table-wrap" style="max-height:300px"><table class="t"><thead><tr><th>District</th><th>Région</th><th class="n">Zéro dose</th>' + (cib ? '<th class="n">Cible 0-11 mois</th>' : '') + '</tr></thead><tbody>' +
       b.p1.map(function (x) { return '<tr><td>' + esc(x.district) + '</td><td>' + esc(x.region) + '</td><td class="n">' + fmt(x.zd, 0) + '</td>' + (cib ? '<td class="n">' + fmt(cib.somme([x.district]), 0) + '</td>' : '') + '</tr>'; }).join('') +
       '<tr><td colspan="2"><b>Total</b></td><td class="n"><b>' + fmt(b.zd, 0) + ' (' + pc(b.pct) + ')</b></td>' + (cib ? '<td class="n"><b>' + cibleTxt(cib, b.p1) + '</b></td>' : '') + '</tr></tbody></table></div></details>';
-    h += '<details style="margin-top:8px" open><summary><b>Compromis : plus de districts = plus de zéro dose couverts (' + r.front.length + ' points)</b></summary><p class="small muted">Pour chaque nombre de districts P1 obtenu pendant la recherche, la meilleure couverture trouvée avec les mêmes garde-fous. « Afficher » charge ce paramétrage dans le simulateur.</p>' +
+    h += '<details style="margin-top:8px" open><summary><b>Compromis : plus de districts = plus de zéro dose couverts (' + r.front.length + ' points)</b></summary><p class="small muted">Pour chaque nombre de districts P1 obtenu pendant la recherche, la meilleure couverture trouvée avec les mêmes garde-fous. « Afficher » charge ce paramétrage dans le simulateur. ' +
+      '<button class="btn petit" id="opt-export">⬇ Exporter ce tableau (CSV pour Excel)</button></p>' +
       '<div class="table-wrap" style="max-height:320px"><table class="t"><thead><tr><th class="n">Districts P1</th><th class="n">Zéro dose couverts</th><th class="n">% des zéro dose</th>' + (cib ? '<th class="n">Cible 0-11 mois couverte</th><th class="n">% de la cible</th>' : '') + '<th class="n">Plafond</th><th class="n">Zéro dose par district P1</th>' + (o.k ? '<th class="n">k</th>' : '') + '<th></th></tr></thead><tbody>' +
       r.front.map(function (p, j) { return '<tr><td class="n">' + p.n + '</td><td class="n">' + fmt(p.zd, 0) + '</td><td class="n">' + pc(p.pct) + '</td>' + (cib ? (p.p1 ? cCols(p.p1) : '<td class="n muted">–</td><td class="n muted">–</td>') : '') + '<td class="n">' + pc(p.plafond) + '</td><td class="n">' + fmt(p.zd / p.n, 0) + '</td>' + (o.k ? '<td class="n">' + fmt(p.k, 2) + '</td>' : '') + '<td><button class="btn petit" data-opt-front="' + j + '">Afficher</button></td></tr>'; }).join('') + '</tbody></table></div></details>';
     return h;
+  }
+  // export du tableau « Compromis » : une ligne par point, avec ses districts P1 et son paramétrage (Excel français : « ; » et virgule décimale)
+  function exporterCompromis(o) {
+    var r = o.res; if (!r) return;
+    var cib = cibleRef(), sep = ';';
+    var q = function (v) { v = v === null || v === undefined ? '' : String(v); return /[;"\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+    var nb = function (v, d) { return v === null || v === undefined || !isFinite(v) ? '' : String(Math.round(v * Math.pow(10, d)) / Math.pow(10, d)).replace('.', ','); };
+    var tete = ['Districts P1', '% des districts', 'Zéro dose couverts', '% des zéro dose', 'Plafond (% zéro dose)', 'Zéro dose par district P1']
+      .concat(cib ? ['Cible 0-11 mois couverte', '% de la cible'] : []).concat(['k', 'Districts P1 (liste)', 'Indicateurs : mode, poids effectif / équité']);
+    var lignes = r.front.map(function (p) {
+      var ct = cib && p.p1 ? cib.somme(p.p1) : null;
+      return [p.n, nb(100 * p.n / r.n_districts, 1), nb(p.zd, 0), nb(p.pct, 2), nb(p.plafond, 2), nb(p.zd / p.n, 0)]
+        .concat(cib ? [nb(ct, 0), ct === null ? '' : nb(100 * ct / cib.total, 2)] : [])
+        .concat([nb(p.k, 2), q((p.p1 || []).join(', ')), q(p.indicateurs.map(function (i) { return i.id + ' ' + (Optim.NOMS_MODES[i.methode] || i.methode) + (i.methode === 'quantiles' ? ' ' + i.parametre : '') + ' ' + nb(i.poids_effectif, 1) + '/' + nb(i.poids_equite, 1); }).join(' | '))]).join(sep);
+    });
+    var entete = ['Recherche automatique – compromis (classement ' + o.systeme + ', mesure des zéro dose ' + o.zd + ', total ' + nb(r.zd_total, 0) + (cib ? ' ; cible ' + cib.id + ' total ' + nb(cib.total, 0) : '') + ') – ' + new Date().toLocaleString('fr-FR') + ' – version ' + VERSION_UI];
+    var blob = new Blob(['\ufeff' + entete.map(q).join(sep) + '\n' + tete.map(q).join(sep) + '\n' + lignes.join('\n')], { type: 'text/csv;charset=utf-8' });
+    var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'recherche_compromis.csv'; document.body.appendChild(a); a.click(); a.remove();
+    toast('Tableau exporté (' + lignes.length + ' lignes).', 'ok');
   }
   function chargerIndicateursOpt(inds, kk) {
     var s = A.sim, pf = {}, mf = {};
@@ -1205,6 +1227,7 @@ var App = (function () {
       } catch (e) { echec(e, null); }
     };
     if ($('#opt-appl')) $('#opt-appl').onclick = function () { var b = o.res.meilleur; afficher(b.indicateurs, b.k, b.n, b.pct); };
+    if ($('#opt-export')) $('#opt-export').onclick = function () { try { exporterCompromis(o); } catch (e) { echec(e, null); } };
     $$('[data-opt-front]').forEach(function (bt) { bt.onclick = function () { var p = o.res.front[Number(bt.dataset.optFront)]; afficher(p.indicateurs, p.k, p.n, p.pct); }; });
   }
 
@@ -1235,7 +1258,7 @@ var App = (function () {
     s.poids = ['composante', 'egal', 'fixes'].indexOf(c.poids) >= 0 ? c.poids : 'fixes';
     if (c.axes) s.axes = Object.assign({}, s.axes, c.axes);
     s.methode = c.methode || 'indicateur';
-    s.k = Number(c.k) || 1;
+    s.k = kVal(c.k, 1);
     s.poidsFixes = c.poids_indicateurs || null;
     s.methodesFixes = s.methode === 'indicateur' ? (c.methodes_indicateurs || null) : null;
     // un paramétrage enregistré reproduit exactement ses poids et ses méthodes
@@ -1285,7 +1308,7 @@ var App = (function () {
       A.donnees.indicateurs.forEach(function (i) { if (i.retenu) { pf[i.id] = [i.poids_effectif, i.poids_equite]; mf[i.id] = [i.methode, i.parametre, i.sens]; } });
       if (!Object.keys(pf).length) return toast('Aucun indicateur retenu dans le paramétrage officiel.', 'erreur');
       s.mode = 'libre'; s.choix = {}; Object.keys(pf).forEach(function (id) { s.choix[id] = true; });
-      s.poids = 'fixes'; s.poidsFixes = pf; s.methode = 'indicateur'; s.methodesFixes = mf; s.k = Number(A.donnees.config.k_ecart_type) || 1;
+      s.poids = 'fixes'; s.poidsFixes = pf; s.methode = 'indicateur'; s.methodesFixes = mf; s.k = kVal(A.donnees.config.k_ecart_type, 1);
       toast('Paramétrage officiel chargé dans le simulateur.', 'ok'); refaire();
     };
     $$('[data-par-charger]').forEach(function (b) {
