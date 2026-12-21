@@ -12,7 +12,7 @@ var App = (function () {
     fiche: null, timer: null, sigEtat: '', sigDonnees: '', geo: null
   };
   A.estAdmin = A.mode === 'admin';
-  var VERSION_UI = '1.12.1';
+  var VERSION_UI = '1.12.2';
   A.versionUI = VERSION_UI;
 
   // ------------------------------------------------------------------ utilitaires
@@ -975,6 +975,9 @@ var App = (function () {
       (A.estAdmin ? '<div class="actions"><button class="btn primaire" id="sim-appliquer">Appliquer cette simulation au Google Sheet…</button></div>' : '') + '</div>';
     h += blocOptim();
     h += blocParametrages();
+    var oa = s.optAffiche;
+    if (oa && oa.sig === JSON.stringify(contenuSim())) h += '<div class="bandeau ok" id="opt-affiche"><span class="ico">🔎</span><div><b>Paramétrage proposé par la recherche automatique</b> : ' + oa.nb + ' indicateurs (cochés en haut, en sélection libre), poids et modes par indicateur, k = ' + fmt(oa.k, 2) + ' → ' + oa.n + ' districts Priorité 1, ' + fmt(oa.pct, 1) + ' % des zéro dose. ' +
+      'Résultats ci-dessous. Pour le garder : « 💾 Enregistrer » dans « Paramétrages enregistrés »' + (A.estAdmin ? ', ou « Appliquer cette simulation au Google Sheet »' : '') + '.</div></div>';
     h += '<div id="sim-res"></div>';
     m.innerHTML = h;
     var refaire = function () { rendreSimulation(m); };
@@ -1151,8 +1154,19 @@ var App = (function () {
         setTimeout(pas, 0);
       }, 30);
     };
-    if ($('#opt-appl')) $('#opt-appl').onclick = function () { chargerIndicateursOpt(o.res.meilleur.indicateurs, o.res.meilleur.k); refaire(); toast('Paramétrage proposé affiché dans le simulateur (sélection libre, poids et modes par indicateur).', 'ok'); };
-    $$('[data-opt-front]').forEach(function (bt) { bt.onclick = function () { var p = o.res.front[Number(bt.dataset.optFront)]; chargerIndicateursOpt(p.indicateurs, p.k); refaire(); toast('Paramétrage à ' + p.n + ' districts P1 affiché dans le simulateur.', 'ok'); }; });
+    // « Afficher » : le paramétrage est chargé dans le simulateur, puis la page descend jusqu'aux résultats (carte, tableau)
+    var afficher = function (inds, kk, n, pct) {
+      try {
+        chargerIndicateursOpt(inds, kk);
+        s.optAffiche = { n: n, pct: pct, k: kk, nb: inds.length, quand: Date.now(), sig: JSON.stringify(contenuSim()) };
+        refaire();
+        var cible = $('#opt-affiche') || $('#sim-res');
+        if (cible && cible.scrollIntoView) cible.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        toast('Paramétrage proposé affiché dans le simulateur : ' + inds.length + ' indicateurs, k = ' + fmt(kk, 2) + ', ' + n + ' districts P1.', 'ok');
+      } catch (e) { echec(e, null); }
+    };
+    if ($('#opt-appl')) $('#opt-appl').onclick = function () { var b = o.res.meilleur; afficher(b.indicateurs, b.k, b.n, b.pct); };
+    $$('[data-opt-front]').forEach(function (bt) { bt.onclick = function () { var p = o.res.front[Number(bt.dataset.optFront)]; afficher(p.indicateurs, p.k, p.n, p.pct); }; });
   }
 
   // ------------------------------------------------------------------ paramétrages enregistrés
