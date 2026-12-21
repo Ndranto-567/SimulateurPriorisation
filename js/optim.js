@@ -47,7 +47,7 @@ var Optim = (function () {
     var neutre = Number(cfg.valeur_neutre); if (!isFinite(neutre)) neutre = 50;
     var renorm = cfg.manquants === 'renormaliser';
     var sysE = opts.systeme !== 'equite', sysQ = opts.systeme !== 'effectif';
-    var lev = Object.assign({ modes: true, poids: true, indicateurs: false }, opts.leviers || {});
+    var lev = Object.assign({ modes: true, poids: true, indicateurs: false, k: false }, opts.leviers || {});
     var gf = Object.assign({ wMin: 5, wMax: 50, parComposante: true }, opts.gardeFous || {});
     var obj = opts.objectif || { type: 'budget', n: 15 };
     var rnd = graine(opts.graine || 1);
@@ -79,7 +79,7 @@ var Optim = (function () {
 
     // ---------- évaluation d'une configuration { actif[], mode[], we[], wq[] } ----------
     var se = new Float64Array(nD), sq = new Float64Array(nD), okE = new Uint8Array(nD), okQ = new Uint8Array(nD);
-    function composite(cf, w, el, out, ok) {
+    function composite(cf, w, el, out, ok) { // renvoie le seuil P1 = moyenne + k × écart-type (k propre à la configuration)
       var tot = 0, c, r;
       for (r = 0; r < nD; r++) { out[r] = 0; ok[r] = 0; }
       var den = renorm ? new Float64Array(nD) : null;
@@ -102,7 +102,7 @@ var Optim = (function () {
       if (n < 2) return Infinity;
       m /= n;
       for (r = 0; r < nD; r++) if (ok[r]) q += (out[r] - m) * (out[r] - m);
-      return m + k * Math.sqrt(q / (n - 1));
+      return m + cf.k * Math.sqrt(q / (n - 1));
     }
     function evaluer(cf) {
       var tE = sysE ? composite(cf, cf.we, elE, se, okE) : Infinity;
@@ -115,9 +115,10 @@ var Optim = (function () {
       }
       return { n: n, zd: z, pct: zdTot ? 100 * z / zdTot : 0 };
     }
+    var ciblePct = obj.type === 'cible' ? (Number(obj.nombre) > 0 && zdTot ? 100 * Number(obj.nombre) / zdTot : (Number(obj.pct) || 50)) : null;
     function note(ev) {
       if (obj.type === 'cible') {
-        var cible = Number(obj.pct) || 50;
+        var cible = ciblePct;
         return ev.pct >= cible - 1e-9 ? 1e6 - ev.n * 1e3 + ev.pct : ev.pct * 1e3 - ev.n;
       }
       var N = Number(obj.n) || 1;
@@ -137,7 +138,9 @@ var Optim = (function () {
       }
       var s = 0; ids.forEach(function (c) { s += w[c]; }); ids.forEach(function (c) { w[c] = 100 * w[c] / s; });
     }
-    function copie(cf) { return { actif: cf.actif.slice(), mode: cf.mode.slice(), we: cf.we.slice(), wq: cf.wq.slice() }; }
+    function copie(cf) { return { actif: cf.actif.slice(), mode: cf.mode.slice(), we: cf.we.slice(), wq: cf.wq.slice(), k: cf.k }; }
+    var K_MIN = 0, K_MAX = 3;
+    function arrK(x) { return Math.min(K_MAX, Math.max(K_MIN, Math.round(x * 20) / 20)); } // pas de 0,05
     function valide(actif) {
       var nE = 0, nQ = 0, parC = {};
       for (var c = 0; c < C; c++) if (actif[c]) { if (elE[c]) nE++; if (elQ[c]) nQ++; parC[compDe[c]] = true; }
@@ -150,7 +153,7 @@ var Optim = (function () {
     // configuration de départ : paramétrage actuel
     var actuels = {}; (opts.actuels || cand.map(function (i) { return i.id; })).forEach(function (id) { actuels[id] = true; });
     var depart = { actif: cand.map(function (i) { return !!actuels[i.id]; }), mode: cand.map(function () { return 0; }),
-      we: cand.map(function (i) { return Number(i.poids_effectif) || 0; }), wq: cand.map(function (i) { return Number(i.poids_equite) || 0; }) };
+      we: cand.map(function (i) { return Number(i.poids_effectif) || 0; }), wq: cand.map(function (i) { return Number(i.poids_equite) || 0; }), k: k };
     cand.forEach(function (i, c) {
       var p = modesDe[c].map(function (m) { return m.methode + '|' + m.parametre; }).indexOf((i.methode || 'percentile') + '|' + (i.parametre || ''));
       depart.mode[c] = p < 0 ? 0 : p;
@@ -175,14 +178,17 @@ var Optim = (function () {
       if (lev.modes) for (var c2 = 0; c2 < C; c2++) cf.mode[c2] = Math.floor(rnd() * modesDe[c2].length);
       if (lev.poids) { for (var c3 = 0; c3 < C; c3++) { cf.we[c3] = rnd() * 100; cf.wq[c3] = rnd() * 100; } }
       if (lev.poids || lev.indicateurs) { projeter(cf.we, elE, cf.actif); projeter(cf.wq, elQ, cf.actif); }
+      if (lev.k) cf.k = arrK(0.3 + rnd() * 1.7);
       return cf;
     }
     function voisin(cf) {
       var v = copie(cf), types = [];
       if (lev.poids) types.push('poids', 'poids', 'poids');
-      if (lev.modes) types.push('mode', 'mode');
+      if (lev.modes && C) types.push('mode', 'mode');
       if (lev.indicateurs) types.push('ind');
+      if (lev.k) types.push('k', 'k');
       var t = types[Math.floor(rnd() * types.length)];
+      if (t === 'k') { var nk = arrK(v.k + (rnd() < 0.5 ? -1 : 1) * (0.05 + Math.floor(rnd() * 4) * 0.05)); if (nk === v.k) return null; v.k = nk; return v; }
       if (t === 'mode') { var c = Math.floor(rnd() * C); v.mode[c] = Math.floor(rnd() * modesDe[c].length); return v; }
       if (t === 'ind') {
         var c1 = Math.floor(rnd() * C); v.actif[c1] = !v.actif[c1];
@@ -238,8 +244,8 @@ var Optim = (function () {
       return out;
     }
     // contrôle : recalcul complet avec le moteur du simulateur
-    function controle(inds) {
-      var res = E.calculer({ indicateurs: inds, districts: dists, valeurs: opts.valeurs, config: Object.assign({}, cfg, { k_ecart_type: k }) });
+    function controle(inds, kk) {
+      var res = E.calculer({ indicateurs: inds, districts: dists, valeurs: opts.valeurs, config: Object.assign({}, cfg, { k_ecart_type: kk }) });
       var cle = opts.systeme === 'effectif' ? 'classe_effectif' : opts.systeme === 'equite' ? 'classe_equite' : 'classe_union';
       var n = 0, z = 0, p1 = [];
       res.lignes.forEach(function (l, r) { if (l[cle] === 'Priorité 1') { n++; z += zd[r]; p1.push({ district: l.district, region: l.region, zd: zd[r] }); } });
@@ -257,21 +263,30 @@ var Optim = (function () {
       for (var i = 0; i < t.length; i++) { z += t[i]; if (zdTot && 100 * z / zdTot >= p - 1e-9) return i + 1; }
       return t.length;
     }
+    // liste des districts ayant le plus de zéro dose, avec le cumul : le plus petit ensemble qui atteint un objectif
+    function classementZD() {
+      var l = dists.map(function (d, r) { return { district: d.district, region: d.region, zd: zd[r] }; }).sort(function (a, b) { return b.zd - a.zd; }), c = 0;
+      l.forEach(function (x, j) { c += x.zd; x.rang = j + 1; x.cumul = c; x.pct_cumul = zdTot ? 100 * c / zdTot : 0; });
+      return l;
+    }
     function resultat() {
-      var inds = versIndicateurs(meilleur.cf), ctl = controle(inds);
-      var indsActuels = versIndicateurs(depart), ctlActuel = controle(indsActuels);
+      var inds = versIndicateurs(meilleur.cf), ctl = controle(inds, meilleur.cf.k);
+      var indsActuels = versIndicateurs(depart), ctlActuel = controle(indsActuels, depart.k);
       var f = Object.keys(front).map(Number).sort(function (a, b) { return a - b; }).map(function (n) {
-        return { n: n, zd: front[n].ev.zd, pct: front[n].ev.pct, plafond: plafond(n), indicateurs: versIndicateurs(front[n].cf) };
+        return { n: n, zd: front[n].ev.zd, pct: front[n].ev.pct, plafond: plafond(n), indicateurs: versIndicateurs(front[n].cf), k: front[n].cf.k };
       });
       // ne garder que les points efficaces (aucun autre point avec moins de districts et plus de zéro dose)
       var eff = [], best = -1;
       f.forEach(function (p) { if (p.n > 0 && p.zd > best) { eff.push(p); best = p.zd; } });
-      var atteint = obj.type === 'cible' ? ctl.pct >= (Number(obj.pct) || 50) - 1e-9 : ctl.n <= (Number(obj.n) || 1);
+      var atteint = obj.type === 'cible' ? ctl.pct >= ciblePct - 1e-9 : ctl.n <= (Number(obj.n) || 1);
+      var nMin = obj.type === 'cible' ? nPourPct(ciblePct) : null, czd = classementZD();
       return {
-        meilleur: { indicateurs: inds, n: ctl.n, zd: ctl.zd, pct: ctl.pct, p1: ctl.p1, plafond: plafond(ctl.n), objectif_atteint: atteint },
-        actuel: { indicateurs: indsActuels, n: ctlActuel.n, zd: ctlActuel.zd, pct: ctlActuel.pct, plafond: plafond(ctlActuel.n) },
+        meilleur: { indicateurs: inds, k: meilleur.cf.k, n: ctl.n, zd: ctl.zd, pct: ctl.pct, p1: ctl.p1, plafond: plafond(ctl.n), objectif_atteint: atteint },
+        actuel: { indicateurs: indsActuels, k: depart.k, n: ctlActuel.n, zd: ctlActuel.zd, pct: ctlActuel.pct, plafond: plafond(ctlActuel.n) },
+        cible: obj.type === 'cible' ? { pct: ciblePct, nombre: zdTot * ciblePct / 100, n_min: nMin, districts_min: czd.slice(0, nMin) } : null,
+        classement_zd: czd,
         front: eff, zd_total: zdTot, zd_manquants: zdManquants, zd_negatifs: zdNegatifs, nb_evaluations: nbEval, n_districts: nD,
-        n_min_pour_cible: obj.type === 'cible' ? nPourPct(Number(obj.pct) || 50) : null,
+        n_min_pour_cible: nMin,
         candidats_sans_donnees: opts.candidats.filter(function (i) { return cand.indexOf(i) < 0; }).map(function (i) { return i.id; })
       };
     }
