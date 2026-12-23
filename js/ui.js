@@ -12,7 +12,7 @@ var App = (function () {
     fiche: null, timer: null, sigEtat: '', sigDonnees: '', geo: null
   };
   A.estAdmin = A.mode === 'admin';
-  var VERSION_UI = '1.13.2';
+  var VERSION_UI = '1.17.0';
   A.versionUI = VERSION_UI;
 
   // ------------------------------------------------------------------ utilitaires
@@ -713,13 +713,15 @@ var App = (function () {
     h += '<div class="carte"><div class="actions" style="justify-content:space-between"><div class="segment" id="seg">' +
       SCENARIOS.map(function (s) { return '<button data-s="' + s.id + '" class="' + (A.tb.scenario === s.id ? 'actif' : '') + '">' + s.nom + '</button>'; }).join('') +
       '</div><span class="small muted">Priorité 1 : score ≥ moyenne + ' + fmt(res.stats.k, 2) + ' × écart-type ; Priorité 2 : score ≥ moyenne. Union : P1 si P1 en effectif <b>ou</b> en équité. Noyau robuste : P1 si P1 en effectif <b>et</b> en équité.</span>' +
-      '<button class="btn primaire petit" id="meilleurs">🏆 Meilleur résultat par scénario</button></div><div id="zone-meilleurs"></div></div>';
+      '<button class="btn primaire petit" id="meilleurs">🏆 Meilleur résultat par scénario</button><button class="btn petit' + (A.tb.brut ? ' primaire' : '') + '" id="brut" title="Voir les valeurs telles qu\'elles sont dans les données, sans score ni pondération">📊 Données brutes (sans recalcul)</button><button class="btn petit" id="rapport" title="Rapport rédigé à partir de ce classement : à imprimer en PDF ou à télécharger">📄 Rapport ' + (sim ? 'de la simulation' : 'du classement') + '</button></div><div id="zone-meilleurs"></div></div>';
     h += '<div class="kpis"><div class="kpi"><div class="v" style="color:var(--p1)">' + nb['Priorité 1'] + '</div><div class="l">districts Priorité 1</div></div>' +
       '<div class="kpi"><div class="v" style="color:#b7791f">' + nb['Priorité 2'] + '</div><div class="l">districts Priorité 2</div></div>' +
       '<div class="kpi"><div class="v" style="color:#8a7440">' + nb['Priorité 3'] + '</div><div class="l">districts Priorité 3</div></div>' +
       (part !== null ? '<div class="kpi" id="kpi-zd" title="Somme des valeurs de l\'indicateur telles qu\'elles sont dans les données (valeurs négatives comprises, comme dans le classeur). La recherche automatique, elle, compte les valeurs négatives pour 0 : ses totaux peuvent donc différer légèrement."><div class="v">' + fmt(zdP1, 0) + ' <span style="font-size:.6em">(' + fmt(part, 1) + ' %)</span></div><div class="l">enfants zéro dose (' + esc(A.tb.refZD) + ') dans les districts Priorité 1, sur ' + fmt(zdTot, 0) + '</div></div>' : '') +
       (cib ? '<div class="kpi" id="kpi-cible"><div class="v">' + fmt(cibP1, 0) + ' <span style="font-size:.6em">(' + fmt(100 * cibP1 / cib.total, 1) + ' %)</span></div><div class="l">enfants cibles 0-11 mois (' + esc(cib.id) + ') dans les districts Priorité 1, sur ' + fmt(cib.total, 0) + (cib.src === 'integre' ? ' <span title="I62 pas encore dans le Google Sheet : valeurs calculées depuis les sources du classeur">*</span>' : '') + '</div></div>' : '') +
       (nb['Données insuffisantes'] ? '<div class="kpi"><div class="v">' + nb['Données insuffisantes'] + '</div><div class="l">sans score</div></div>' : '') + '</div>';
+    if (A.tb.brut) h += blocBrut(d, inds, nomsP1, cib);
+    if (sim) h += blocRoutine(d, nomsP1, cib);
     h += blocContributions(res, inds, cfg, k);
     var indsOrd = ordreContrib(res, inds, cfg, k);
     h += '<div class="grille" style="grid-template-columns:minmax(0,1fr)"><div class="carte"><h3>Carte des districts – ' + scenario(A.tb.scenario).court + '</h3>';
@@ -772,7 +774,21 @@ var App = (function () {
     $$('#tab th.tri').forEach(function (th) { th.onclick = function () { if (A.tb.tri === th.dataset.t) A.tb.sens *= -1; else { A.tb.tri = th.dataset.t; A.tb.sens = 1; } corps(); }; });
     $$('#seg button').forEach(function (b) { b.onclick = function () { A.tb.scenario = b.dataset.s; rendreTableau(m, sim); }; });
     if ($('#refzd')) $('#refzd').onchange = function () { A.tb.refZD = this.value; rendreTableau(m, sim); };
+    if ($('#rt-pct')) {
+      var majRt = function () { var r = routineParams(); var v = Number(String($('#rt-pct').value).replace(',', '.')); r.pct = isFinite(v) && v >= 0 ? Math.min(100, v) : r.pct; r.base = $('#rt-base').value; var y = window.scrollY; rendreTableau(m, sim); window.scrollTo(0, y); };
+      $('#rt-pct').onchange = majRt; $('#rt-base').onchange = majRt;
+    }
     $('#csv').onclick = function () { exporterCSV(res, inds); };
+    var redessiner = function () { var y = window.scrollY; rendreTableau(m, sim); window.scrollTo(0, y); };
+    $('#brut').onclick = function () { A.tb.brut = !A.tb.brut; redessiner(); if (A.tb.brut && $('#brut-carte') && $('#brut-carte').scrollIntoView) $('#brut-carte').scrollIntoView({ behavior: 'smooth', block: 'start' }); };
+    if ($('#brut-carte')) {
+      $$('[data-brut-tri]').forEach(function (th) { th.onclick = function () { A.tb.brutTri = th.dataset.brutTri; redessiner(); }; });
+      $('#brut-mode').onchange = function () { A.tb.brutMode = this.value; redessiner(); };
+      $('#brut-n').onchange = function () { var v = Math.round(Number(this.value)); A.tb.brutN = v >= 1 ? v : 20; redessiner(); };
+      $('#brut-fermer').onclick = function () { A.tb.brut = false; redessiner(); };
+      $('#brut-xlsx').onclick = function () { var a = document.createElement('a'); a.href = URL.createObjectURL(classeurXlsx(blocBrut.feuilles)); a.download = 'donnees_brutes_' + new Date().toISOString().slice(0, 10) + '.xlsx'; document.body.appendChild(a); a.click(); a.remove(); };
+    }
+    $('#rapport').onclick = function () { try { ouvrirRapport(sim); } catch (e) { if (window.console) console.error(e); toast('Rapport impossible : ' + e.message, 'erreur'); } };
     $('#meilleurs').onclick = function () {
       var z = $('#zone-meilleurs');
       if (z.innerHTML) { z.innerHTML = ''; this.textContent = '🏆 Meilleur résultat par scénario'; return; }
@@ -1064,6 +1080,413 @@ var App = (function () {
     if (!(tot > 0)) return null;
     return { id: ind.id, libelle: ind.libelle, src: src, par: par, total: tot, manquants: manq,
       somme: function (noms) { var t = 0; (noms || []).forEach(function (nm) { var v = par[typeof nm === 'string' ? nm : nm.district]; if (typeof v === 'number' && v > 0) t += v; }); return t; } };
+  }
+  // ------------------------------------------------------------------ rapport rédigé de la simulation (ou du paramétrage officiel)
+  // Tout est recalculé à partir des données affichées ; rien n'est estimé. Imprimable (PDF) et téléchargeable (.html, s'ouvre dans Word).
+  function rapportHTML(sim) {
+    var d = A.donnees, cfg = sim ? Object.assign({}, d.config, { k_ecart_type: sim.k }) : d.config;
+    var c = calculTB(sim), inds = c.inds, res = c.res, st = res.stats;
+    var scen = scenario(A.tb.scenario), K = scen.cles;
+    var nD = d.districts.length, cib = cibleRef(d), ref = A.tb.refZD;
+    var p = function (t) { return '<p>' + t + '</p>'; }, b = function (t) { return '<b>' + t + '</b>'; };
+    var tab = function (tete, lignes, cls) { return '<table class="' + (cls || '') + '"><thead><tr>' + tete.map(function (x) { return '<th>' + x + '</th>'; }).join('') + '</tr></thead><tbody>' + lignes.map(function (l) { return '<tr>' + l.map(function (x) { return '<td>' + x + '</td>'; }).join('') + '</tr>'; }).join('') + '</tbody></table>'; };
+    // zéro dose de référence : valeurs négatives comptées 0 (comme la recherche automatique et l'objectif en routine)
+    var zd = {}, zdNeg = [], zdTot = 0, zdManq = [];
+    if (ref) d.valeurs.forEach(function (v) { if (v[1] === ref && typeof v[2] === 'number' && isFinite(v[2])) { zd[v[0]] = Math.max(0, v[2]); if (v[2] < 0) zdNeg.push([v[0], v[2]]); } });
+    d.districts.forEach(function (x) { if (zd[x.district] === undefined) zdManq.push(x.district); else zdTot += zd[x.district]; });
+    var indRef = ref ? (d.indicateurs.filter(function (i) { return i.id === ref; })[0] || { id: ref, libelle: ref }) : null;
+    var sZd = function (noms) { var t = 0; noms.forEach(function (n) { t += zd[n] || 0; }); return t; };
+    var p1De = function (cle) { return res.lignes.filter(function (l) { return l[cle] === 'Priorité 1'; }); };
+    var P1 = p1De(K[1]).sort(function (x, y) { return x[K[2]] - y[K[2]]; }), nomsP1 = P1.map(function (l) { return l.district; });
+    var zP1 = sZd(nomsP1), pZ = zdTot ? 100 * zP1 / zdTot : null, cP1 = cib ? cib.somme(nomsP1) : null;
+    // minimum théorique pour la même couverture
+    var tri = d.districts.map(function (x) { return { district: x.district, region: x.region, zd: zd[x.district] || 0 }; }).sort(function (x, y) { return y.zd - x.zd; });
+    var nMin = 0, cum = 0; if (zdTot && pZ !== null) { for (var j = 0; j < tri.length; j++) { cum += tri[j].zd; nMin = j + 1; if (100 * cum / zdTot >= pZ - 1e-9) break; } }
+    var rt = routineParams(), quand = new Date();
+    var XL = rapportHTML.feuilles = []; // feuilles du classeur Excel (valeurs brutes)
+    var liste = function (noms) { return noms.length ? esc(noms.join(', ')) : 'aucun'; };
+    var h = '<h1>Rapport ' + (sim ? 'de la simulation' : 'du paramétrage officiel') + ' de priorisation des districts</h1>' +
+      '<p class="meta">' + esc((d.config && d.config.titre) || 'Atelier PEV') + ' · généré le ' + esc(quand.toLocaleString('fr-FR')) + ' · application version ' + esc(VERSION_UI) +
+      (sim ? ' · simulation (non enregistrée dans le Google Sheet)' : ' · paramétrage officiel du Google Sheet') + (sim && A.sim.parNom ? ' · « ' + esc(A.sim.parNom) + ' »' : '') + '</p>';
+
+    // 1. Résumé
+    h += '<h2>1. Résumé</h2>';
+    h += p('Avec ' + b(inds.length + ' indicateur(s)') + ' et k = ' + fmt(st.k, 2) + ', le scénario ' + b(esc(scen.court)) + ' classe ' + b(P1.length + ' districts sur ' + nD) + ' en Priorité 1 (' + pc(100 * P1.length / nD) + ' des districts).' +
+      (pZ !== null ? ' Ils regroupent ' + b(fmt(zP1, 0) + ' enfants zéro dose, soit ' + pc(pZ)) + ' des ' + fmt(zdTot, 0) + ' du pays (' + esc(ref) + ').' : ' Aucun indicateur de zéro dose de référence n\'est choisi : la couverture des zéro dose n\'est pas calculée.') +
+      (cib ? ' Ils regroupent aussi ' + b(fmt(cP1, 0) + ' enfants cibles 0-11 mois, soit ' + pc(100 * cP1 / cib.total)) + ' de la cible nationale (' + esc(cib.id) + ').' : ''));
+    if (P1.length) h += p(b('Districts Priorité 1') + ' (du mieux classé au moins bien classé) : ' + liste(nomsP1) + '.');
+    if (pZ !== null && P1.length) {
+      var minNoms = tri.slice(0, nMin).map(function (x) { return x.district; }), horsMin = nomsP1.filter(function (n) { return minNoms.indexOf(n) < 0; }), manqueMin = minNoms.filter(function (n) { return nomsP1.indexOf(n) < 0; });
+      h += p('Pour comparaison, les ' + b(nMin + ' districts') + ' qui ont le plus d\'enfants zéro dose suffiraient à couvrir la même part (' + pc(pZ) + ') : ' + liste(minNoms) + '. L\'écart (' + (P1.length - nMin) + ' district(s)) mesure le prix des autres critères (équité, surveillance, logistique, qualité des données) dans le classement.' +
+        (horsMin.length ? ' Districts P1 absents de cette liste : ' + liste(horsMin) + '.' : '') + (manqueMin.length ? ' Districts de cette liste qui ne sont pas P1 : ' + liste(manqueMin) + '.' : ''));
+    }
+    if (pZ !== null) { var f = rt.pct / 100, baseR = rt.base === 'cible' && cib ? 'cible' : 'zd';
+      var b1 = baseR === 'cible' ? cP1 : zP1, bt = baseR === 'cible' ? cib.total : zdTot, bn = bt - b1;
+      h += p('Avec un ' + b('objectif en routine de ' + fmt(rt.pct, 1) + ' %') + ' appliqué aux ' + (baseR === 'cible' ? 'enfants cibles 0-11 mois' : 'enfants zéro dose') + ', ' + b(fmt(b1 * f, 0)) + ' enfants seraient vaccinés en routine dans les districts Priorité 1 et ' + b(fmt(bn * f, 0)) + ' resteraient à rattraper dans les ' + (nD - P1.length) + ' autres districts.'); }
+    h += p('Ce rapport est généré par l\'application à partir des données affichées au moment de sa création. Il ne remplace pas la décision de l\'atelier : les poids, la règle de classement et l\'objectif restent des propositions à valider.');
+
+    // 2. Données et indicateurs
+    h += '<h2>2. Données et indicateurs utilisés</h2>';
+    h += p('Les données couvrent ' + nD + ' districts et ' + d.indicateurs.length + ' indicateurs au total. Le classement ci-dessous en utilise ' + inds.length + '. Chaque indicateur est converti en score de 0 à 100 (100 = le plus prioritaire) selon son mode de classement ; le sens « − » inverse le score (plus la valeur est basse, plus le district est prioritaire).');
+    h += tab(['Indicateur', 'Composante', 'Type', 'Sens', 'Mode de classement', 'Poids effectif', 'Poids équité'], inds.map(function (i) {
+      return ['<b>' + esc(i.id) + '</b> ' + esc(i.libelle), esc(comp(i.composante).nom), esc(i.type || ''), i.sens === '-' ? '−' : '+', esc(nomMethode(i)), fmt(i.poids_effectif, 1), fmt(i.poids_equite, 1)];
+    }));
+    if (indRef) h += p('Mesure des zéro dose : ' + b(esc(indRef.id)) + ' « ' + esc(indRef.libelle) + ' ». ' + esc(indRef.source || ''));
+    if (cib) h += p('Cible 0-11 mois : ' + b(esc(cib.id)) + ' « ' + esc(cib.libelle || '') + ' », total ' + fmt(cib.total, 0) + ' enfants' + (cib.src === 'integre' ? ' (valeurs intégrées à l\'application, calculées depuis les sources du classeur, car l\'indicateur n\'est pas encore dans le Google Sheet)' : '') + '.');
+
+    // 3. Méthode
+    h += '<h2>3. Méthode de calcul</h2>';
+    h += p('Le score composite d\'un district est la moyenne pondérée des scores de ses indicateurs : Σ (poids × score) ÷ Σ poids, toujours sur 100. Deux scores sont calculés : ' + b('orienté effectif') + ' (indicateurs de volume et de qualité des données) et ' + b('orienté équité') + ' (indicateurs de taux et de qualité des données).');
+    var modes = {}; inds.forEach(function (i) { modes[i.methode] = true; });
+    var DESC = { percentile: ['Rang percentile', '100 × nb de districts ayant une valeur strictement inférieure ÷ (n − 1)', 'rend comparables des unités différentes, insensible aux valeurs extrêmes ; ignore la taille des écarts'],
+      minmax: ['Min-max', '100 × (x − min) ÷ (max − min)', 'garde les écarts proportionnels ; une valeur extrême écrase les autres'],
+      zscore: ['Score z', '100 × Φ((x − moyenne) ÷ écart-type)', 'tient compte de la dispersion ; suppose une distribution à peu près symétrique'],
+      quantiles: ['Quantiles', 'classe selon le rang percentile, ramenée entre 0 et 100', 'lecture par paliers ; perd l\'ordre à l\'intérieur d\'une classe'],
+      valeur: ['Valeur absolue', '100 × x ÷ max (min-max si des valeurs sont négatives)', 'le score suit directement la charge ; sensible aux extrêmes'],
+      seuils: ['Seuils', 'part des seuils fixés qui sont dépassés', 'seuils décidés par l\'atelier ; exige des seuils pour chaque indicateur'] };
+    var NAT = { percentile: 'normalisation continue', minmax: 'normalisation continue', zscore: 'normalisation continue', valeur: 'normalisation continue', quantiles: 'discrétisation', seuils: 'discrétisation' };
+    var parMode = {}; inds.forEach(function (i) { (parMode[i.methode] = parMode[i.methode] || []).push(i); });
+    h += tab(['Mode utilisé', 'Nature', 'Calcul du score', 'Intérêt et limite', 'Indicateurs concernés'], Object.keys(modes).map(function (m) { var x = DESC[m] || [m, '', '']; return [b(x[0]), NAT[m] || '', esc(x[1]), esc(x[2]), esc(parMode[m].map(function (i) { return i.id; }).join(', '))]; }));
+    // ---- pourquoi ces modes : justification méthodologique, appuyée sur la distribution des données (aucun motif prêté à l'atelier)
+    h += '<h3>Pourquoi ces modes de classement</h3>';
+    h += p('Vocabulaire : le rang percentile, le min-max, le score z et la valeur absolue sont des <b>normalisations continues</b> (chaque district garde un score propre entre 0 et 100) ; les quantiles et les seuils sont des <b>discrétisations</b> (les districts sont regroupés en classes qui reçoivent le même score). Le passage du score composite aux classes Priorité 1, 2 et 3 est lui aussi une discrétisation, commune à tous les modes.');
+    var oaR = sim && A.sim.optAffiche, origine;
+    try { origine = oaR && oaR.sig === JSON.stringify(contenuSim()) ? 'opt' : (sim && A.sim.methode !== 'indicateur' ? 'unique' : 'indicateur'); } catch (e) { origine = 'indicateur'; }
+    h += p(origine === 'opt' ? 'Origine des modes : ils ont été <b>choisis par la recherche automatique</b> pour atteindre l\'objectif de couverture des zéro dose. Ils sont donc retenus pour leur effet sur le résultat, pas pour leur sens ; la justification ci-dessous dit ce que chaque mode implique, à vérifier par l\'atelier.' :
+      origine === 'unique' ? 'Origine des modes : un <b>même mode</b> est appliqué à tous les indicateurs (réglage global du simulateur). C\'est simple à expliquer, mais il ne tient pas compte de la forme propre de chaque indicateur.' :
+      'Origine des modes : ce sont les modes enregistrés pour chaque indicateur' + (sim ? ' (ou chargés avec le paramétrage)' : ' dans le paramétrage officiel') + '. Le rapport ne connaît pas les raisons données en séance ; il expose les arguments méthodologiques et ce que montrent les données.');
+    // statistiques de distribution par indicateur
+    var stat = function (i) {
+      var v = []; d.valeurs.forEach(function (x) { if (x[1] === i.id && typeof x[2] === 'number' && isFinite(x[2])) v.push(x[2]); });
+      v.sort(function (x, y) { return x - y; }); var n = v.length; if (!n) return null;
+      var q = function (t) { var k = (n - 1) * t, lo = Math.floor(k), hi = Math.ceil(k); return v[lo] + (v[hi] - v[lo]) * (k - lo); };
+      var m = v.reduce(function (x, y) { return x + y; }, 0) / n, sd = Math.sqrt(v.reduce(function (x, y) { return x + (y - m) * (y - m); }, 0) / Math.max(1, n - 1));
+      var sk = sd > 0 ? v.reduce(function (x, y) { return x + Math.pow((y - m) / sd, 3); }, 0) / n : 0;
+      var vus = {}; v.forEach(function (x) { vus[x] = 1; });
+      return { n: n, min: v[0], med: q(0.5), p90: q(0.9), max: v[n - 1], neg: v.filter(function (x) { return x < 0; }).length, asym: sk, distinctes: Object.keys(vus).length };
+    };
+    var nf = function (x) { return fmt(x, Math.abs(x) >= 100 ? 0 : Math.abs(x) >= 1 ? 1 : 3); };
+    var items = [];
+    Object.keys(parMode).forEach(function (m) {
+      var l = parMode[m], st = l.map(function (i) { return { i: i, s: stat(i) }; }).filter(function (x) { return x.s; });
+      var extremes = st.filter(function (x) { return x.s.p90 > 0 && x.s.max > 2 * x.s.p90; }), negs = st.filter(function (x) { return x.s.neg > 0; }), asym = st.filter(function (x) { return Math.abs(x.s.asym) > 1; });
+      var ids = function (a) { return a.map(function (x) { return x.i.id; }).join(', '); };
+      var ex = function (x) { return x.i.id + ' : maximum ' + nf(x.s.max) + ' pour une médiane de ' + nf(x.s.med) + ' et un 90e centile de ' + nf(x.s.p90); };
+      var t = '<b>' + esc((DESC[m] || [m])[0]) + '</b> (' + esc(ids(st)) + '). ';
+      if (m === 'percentile') t += 'Ce mode met sur la même échelle des enfants, des taux, des kilomètres ou des nombres de cas, et il n\'est pas déformé par les valeurs extrêmes : seul l\'ordre des districts compte. ' +
+        (extremes.length ? 'C\'est utile ici, car ' + (extremes.length > 1 ? extremes.length + ' de ces indicateurs ont' : (st.length > 1 ? 'l\'un de ces indicateurs a' : 'cet indicateur a')) + ' des valeurs extrêmes (par exemple ' + esc(ex(extremes[0])) + ') qui écraseraient les autres districts avec un min-max. ' : '') +
+        'Contrepartie : un grand écart et un petit écart entre deux districts voisins comptent pareil.';
+      else if (m === 'minmax' || m === 'valeur') t += 'Ce mode garde la taille des écarts : un district deux fois plus chargé reçoit un score nettement plus élevé. C\'est pertinent quand l\'ampleur compte, comme un nombre d\'enfants à rattraper. ' +
+        (extremes.length ? '<b>Attention</b> : ' + esc(extremes.map(ex).join(' ; ')) + (extremes.length > 1 ? '. Avec ce mode, ces valeurs extrêmes tirent l\'échelle' : '. Avec ce mode, cette valeur extrême tire l\'échelle') + ' et la plupart des autres districts se retrouvent avec des scores bas et proches. ' : 'Les données de ces indicateurs n\'ont pas de valeur très isolée (maximum inférieur à deux fois le 90e centile), ce qui limite l\'écrasement de l\'échelle. ') +
+        (negs.length ? 'Des valeurs négatives (' + esc(negs.map(function (x) { return x.i.id + ' : ' + x.s.neg; }).join(', ')) + ' district(s)) étirent aussi l\'échelle' + (m === 'valeur' ? ' : le mode « valeur absolue » bascule alors en min-max' : '') + '.' : '');
+      else if (m === 'zscore') t += 'Ce mode tient compte de la dispersion autour de la moyenne et convertit l\'écart en probabilité (loi normale), ce qui atténue les extrêmes sans les ignorer. Il suppose une distribution à peu près symétrique' +
+        (asym.length ? ' ; or ' + esc(asym.map(function (x) { return x.i.id + ' (asymétrie ' + fmt(x.s.asym, 1) + ')'; }).join(', ')) + ' sont nettement asymétriques : les scores y sont moins fiables dans la queue de distribution.' : ' ; c\'est à peu près le cas pour ces indicateurs (asymétrie modérée).');
+      else if (m === 'quantiles') t += 'C\'est une discrétisation : les districts sont répartis en classes de même effectif selon leur rang, chaque classe recevant le même score. Elle rend le classement moins sensible aux petites différences et aux imprécisions des données, et se lit facilement par paliers. ' +
+        'Contrepartie : deux districts presque identiques de part et d\'autre d\'une limite de classe peuvent avoir des scores très différents, et l\'ordre à l\'intérieur d\'une classe est perdu' +
+        (st.some(function (x) { return x.s.distinctes < 10; }) ? ' ; certains de ces indicateurs ont peu de valeurs différentes (' + esc(st.filter(function (x) { return x.s.distinctes < 10; }).map(function (x) { return x.i.id + ' : ' + x.s.distinctes; }).join(', ')) + '), ce qui rend les classes inégales.' : '.');
+      else if (m === 'seuils') t += 'C\'est une discrétisation selon des seuils fixés à l\'avance : le score dit quelle part des seuils le district dépasse. Elle traduit directement une norme programmatique (par exemple une couverture cible), mais tout dépend du choix des seuils, qui doit être justifié et validé.';
+      items.push(t);
+    });
+    h += '<ul>' + items.map(function (t) { return '<li>' + t + '</li>'; }).join('') + '</ul>';
+    h += p('En résumé, un mode continu fondé sur le rang (percentile) est le choix le plus prudent quand les indicateurs mélangent des unités et contiennent des valeurs extrêmes ou douteuses ; un mode qui garde les écarts (min-max, valeur absolue) se justifie pour les indicateurs de volume quand l\'atelier veut que l\'ampleur pèse ; une discrétisation (quantiles, seuils) se justifie quand on veut des paliers lisibles ou une norme explicite. Le choix est à valider par l\'atelier, indicateur par indicateur.');
+    h += p('Une donnée manquante ' + (cfg.manquants === 'renormaliser' ? 'est ignorée pour ce district et les poids restants sont ramenés à 100' : 'reçoit le score neutre ' + fmt(Number(cfg.valeur_neutre) || 50, 0) + ' : elle ne pousse le district ni vers le haut ni vers le bas') + '. Aucune valeur n\'est inventée ni imputée.');
+    h += p('Un district est ' + b('Priorité 1') + ' si son score est au moins égal à moyenne + k × écart-type, ' + b('Priorité 2') + ' s\'il est au moins égal à la moyenne, ' + b('Priorité 3') + ' sinon. Avec k = ' + fmt(st.k, 2) + ', le seuil de Priorité 1 vaut ' +
+      fmt(st.effectif.seuil_p1, 1) + ' points en effectif (moyenne ' + fmt(st.effectif.moyenne, 1) + ', écart-type ' + fmt(st.effectif.ecart_type, 1) + ') et ' + fmt(st.equite.seuil_p1, 1) + ' points en équité (moyenne ' + fmt(st.equite.moyenne, 1) + ', écart-type ' + fmt(st.equite.ecart_type, 1) + '). Un k plus petit retient plus de districts.');
+    h += p(b('Union') + ' : Priorité 1 si le district l\'est en effectif OU en équité (approche multidimensionnelle recommandée par Gavi). ' + b('Noyau robuste') + ' : Priorité 1 s\'il l\'est dans les deux.');
+
+    // 4. Scénarios
+    h += '<h2>4. Résultats par scénario</h2>';
+    h += tab(['Scénario', 'Priorité 1', 'Priorité 2', 'Priorité 3', 'Zéro dose dans les P1', 'Cible 0-11 mois dans les P1'], SCENARIOS.map(function (s) {
+      var l1 = p1De(s.cles[1]).map(function (l) { return l.district; }), n2 = res.lignes.filter(function (l) { return l[s.cles[1]] === 'Priorité 2'; }).length, n3 = res.lignes.filter(function (l) { return l[s.cles[1]] === 'Priorité 3'; }).length, z = sZd(l1);
+      return [(s.id === scen.id ? '<b>' + esc(s.nom) + '</b> (retenu)' : esc(s.nom)), l1.length, n2, n3, zdTot ? fmt(z, 0) + ' (' + pc(100 * z / zdTot) + ')' : '–', cib ? cibleTxt(cib, l1) : '–'];
+    }));
+    var xlScen = [['Scénario', 'Priorité 1', 'Priorité 2', 'Priorité 3', 'Zéro dose dans les P1', '% des zéro dose', 'Cible 0-11 mois dans les P1', '% de la cible', 'Districts Priorité 1']];
+    h += '<ul>' + SCENARIOS.map(function (s) {
+      var l1 = p1De(s.cles[1]).sort(function (x, y) { return x[s.cles[2]] - y[s.cles[2]]; }).map(function (l) { return l.district; }), z = sZd(l1), cc = cib ? cib.somme(l1) : null;
+      xlScen.push([s.nom, l1.length, res.lignes.filter(function (l) { return l[s.cles[1]] === 'Priorité 2'; }).length, res.lignes.filter(function (l) { return l[s.cles[1]] === 'Priorité 3'; }).length, z, zdTot ? 100 * z / zdTot : '', cc === null ? '' : cc, cc === null ? '' : 100 * cc / cib.total, l1.join(', ')]);
+      return '<li><b>' + esc(s.nom) + ' (' + l1.length + ')</b> : ' + liste(l1) + '.</li>';
+    }).join('') + '</ul>';
+    XL.push({ nom: 'Scénarios', lignes: xlScen });
+    h += '<h3>Les ' + P1.length + ' districts Priorité 1 (' + esc(scen.court) + '), du mieux classé au moins bien classé</h3>';
+    h += tab(['Rang', 'District', 'Région', esc(scen.score)].concat(combinee(scen.id) ? ['Motif'] : []).concat(['Zéro dose', 'Cible 0-11 mois', 'Données manquantes']), P1.map(function (l) {
+      return [l[K[2]], esc(l.district), esc(l.region), fmt(l[K[0]], combinee(scen.id) ? 2 : 1)].concat(combinee(scen.id) ? [esc(l.motif || '')] : [])
+        .concat([fmt(zd[l.district], 0), cib ? fmt(cib.somme([l.district]), 0) : '–', l.manquants.length ? esc(l.manquants.join(', ')) : '']);
+    }), 'serre');
+    if (scen.id === 'union' && P1.length) {
+      var grp = { 'Effectif et équité': [], 'Effectif seul': [], 'Équité seul': [] }; P1.forEach(function (l) { if (grp[l.motif]) grp[l.motif].push(l.district); });
+      h += '<ul>' + Object.keys(grp).filter(function (g) { return grp[g].length; }).map(function (g) { return '<li><b>' + g + ' (' + grp[g].length + ')</b> : ' + esc(grp[g].join(', ')) + '.</li>'; }).join('') + '</ul>';
+    }
+
+    // 5. Contribution des indicateurs
+    h += '<h2>5. Ce qui fait monter les districts Priorité 1</h2>';
+    h += p('Contribution = poids × score de l\'indicateur ÷ total des poids, en points du score (moyenne des districts Priorité 1). La somme des contributions d\'un système donne le score moyen de ces districts.');
+    var grpC = P1.length ? P1 : res.lignes.filter(function (l) { return l[K[0]] !== null; });
+    systemesDe(scen.id).forEach(function (sy) {
+      var mg = contributionsMoyennes(grpC, inds, sy, cfg);
+      if (!mg.length) return;
+      h += '<h3>' + SYS[sy].nom + '</h3>' + tab(['#', 'Indicateur', 'Poids', 'Contribution (points)', 'Part'], mg.map(function (x, j) { return [j + 1, '<b>' + esc(x.i.id) + '</b> ' + esc(x.i.libelle), fmt(Number(x.i[SYS[sy].cle]) || 0, 1), fmt(x.pts, 1), pc(x.part)]; }));
+      XL.push({ nom: 'Contributions ' + (sy === 'e' ? 'effectif' : 'équité'), lignes: [['#', 'Indicateur', 'Libellé', 'Poids', 'Contribution (points)', 'Part (%)']].concat(mg.map(function (x, j) { return [j + 1, x.i.id, x.i.libelle, Number(x.i[SYS[sy].cle]) || 0, x.pts, x.part]; })) });
+    });
+
+    // 6. Objectif en routine
+    h += '<h2>6. Objectif en routine</h2>';
+    if (pZ === null && !cib) h += p('Aucune donnée de zéro dose ni de cible : non calculé.');
+    else {
+      var useC = rt.base === 'cible' && cib, B1 = useC ? cP1 : zP1, BT = useC ? cib.total : zdTot, BN = BT - B1, F = rt.pct / 100;
+      h += p('Objectif fixé : ' + b(fmt(rt.pct, 1) + ' %') + ' des ' + (useC ? 'enfants cibles 0-11 mois (' + esc(cib.id) + ')' : 'enfants zéro dose (' + esc(ref) + ')') + '. Vaccinés en P1 = objectif × base des districts P1 ; à rattraper hors P1 = objectif × base des districts non P1.');
+      h += tab(['', 'Enfants', '% du total national'], [
+        ['Vaccinés en routine dans les ' + P1.length + ' districts Priorité 1', fmt(B1 * F, 0), pc(100 * B1 * F / BT)],
+        ['Restent à rattraper dans les ' + (nD - P1.length) + ' districts non Priorité 1', fmt(BN * F, 0), pc(100 * BN * F / BT)],
+        ['<b>Total visé par l\'objectif</b>', '<b>' + fmt(BT * F, 0) + '</b>', pc(100 * F)],
+        ['Au-delà de l\'objectif (non comptés)', fmt(BT * (1 - F), 0), pc(100 * (1 - F))]]);
+      var estP = {}; nomsP1.forEach(function (n) { estP[n] = true; });
+      var val = function (n) { var v = useC ? cib.par[n] : zd[n]; return typeof v === 'number' && v > 0 ? v : 0; };
+      var parD = d.districts.slice().sort(function (x, y) { return (estP[y.district] ? 1 : 0) - (estP[x.district] ? 1 : 0) || val(y.district) - val(x.district); });
+      h += '<h3>Détail par district (Priorité 1 d\'abord, puis par ' + (useC ? 'cible' : 'nombre de zéro dose') + ' décroissant)</h3>' +
+        tab(['District', 'Région', 'Priorité 1 ?', useC ? 'Cible 0-11 mois' : 'Zéro dose', 'Vaccinés en routine (P1)', 'À rattraper (non P1)'], parD.map(function (x) {
+          var v = val(x.district), e = !!estP[x.district]; return [esc(x.district), esc(x.region), e ? 'oui' : 'non', fmt(v, 0), e ? fmt(v * F, 0) : '', e ? '' : fmt(v * F, 0)];
+        }), 'serre');
+    }
+
+    // 7. Recherche automatique
+    var o = sim && A.sim.opt, r = o && o.res;
+    if (r) {
+      h += '<h2>7. Recherche automatique du meilleur paramétrage</h2>';
+      h += p('L\'application a essayé ' + fmt(r.nb_evaluations, 0) + ' paramétrages (graine fixe, résultat reproductible) en faisant varier ' + [o.modes ? 'les modes de classement' : '', o.poids ? 'les poids' : '', o.indicateurs ? 'le choix des indicateurs' : '', o.k ? 'k (0 à 3)' : ''].filter(Boolean).join(', ') +
+        ', avec des poids entre ' + fmt(o.wMin, 0) + ' % et ' + fmt(o.wMax, 0) + ' % par indicateur utilisé. Classement optimisé : ' + esc({ union: 'union', effectif: 'orienté effectif', equite: 'orienté équité' }[o.systeme]) + '.');
+      if (r.cible) h += p('Objectif : couvrir ' + b(pc(r.cible.pct)) + ' des zéro dose, soit ' + fmt(r.cible.nombre, 0) + ' enfants. Minimum théorique : ' + b(r.cible.n_min + ' districts') + '. Meilleur paramétrage trouvé : ' + b(r.meilleur.n + ' districts') + ' pour ' + pc(r.meilleur.pct) + ' des zéro dose (k = ' + fmt(r.meilleur.k, 2) + ')' + (r.meilleur.objectif_atteint ? '' : ', sans atteindre l\'objectif') + '.');
+      var cc = function (l) { return cib && l ? cibleTxt(cib, l) : '–'; };
+      h += tab(['', 'Districts P1', 'Zéro dose couverts', 'Cible 0-11 mois couverte', 'Plafond (même nombre de districts)'], [
+        ['Paramétrage de départ', r.actuel.n, fmt(r.actuel.zd, 0) + ' (' + pc(r.actuel.pct) + ')', cc(r.actuel.p1), pc(r.actuel.plafond)],
+        ['<b>Paramétrage proposé</b>', '<b>' + r.meilleur.n + '</b>', '<b>' + fmt(r.meilleur.zd, 0) + ' (' + pc(r.meilleur.pct) + ')</b>', cc(r.meilleur.p1), pc(r.meilleur.plafond)]]);
+      var nomsProp = r.meilleur.p1.map(function (x) { return x.district; });
+      h += p(b('Districts P1 du paramétrage proposé (' + nomsProp.length + ')') + ' : ' + liste(nomsProp) + '.');
+      if (r.cible) h += p(b('Les ' + r.cible.n_min + ' districts du minimum théorique') + ' : ' + liste(r.cible.districts_min.map(function (x) { return x.district; })) + '.');
+      var prec = [];
+      h += '<h3>Compromis : nombre de districts et couverture</h3><p>Pour chaque ligne, les districts ajoutés (+) ou retirés (−) par rapport à la ligne précédente ; la liste complète de chaque ligne est dans le fichier Excel.</p>' +
+        tab(['Districts P1', 'Zéro dose couverts', 'Cible 0-11 mois', 'Plafond', 'k', 'Changements de districts'], r.front.map(function (x, j) {
+          var l = x.p1 || [], plus = l.filter(function (n) { return prec.indexOf(n) < 0; }), moins = prec.filter(function (n) { return l.indexOf(n) < 0; }); prec = l;
+          return [x.n, fmt(x.zd, 0) + ' (' + pc(x.pct) + ')', cc(x.p1), pc(x.plafond), fmt(x.k, 2), j === 0 ? esc(l.join(', ')) : (plus.length ? '+ ' + esc(plus.join(', ')) : '') + (moins.length ? (plus.length ? ' ; ' : '') + '− ' + esc(moins.join(', ')) : '')];
+        }), 'serre');
+      XL.push({ nom: 'Recherche compromis', lignes: [['Districts P1', 'Zéro dose couverts', '% des zéro dose', 'Cible 0-11 mois couverte', '% de la cible', 'Plafond (%)', 'k', 'Districts P1', 'Indicateurs : mode, poids effectif / équité']].concat(r.front.map(function (x) {
+        var ct = cib && x.p1 ? cib.somme(x.p1) : ''; return [x.n, x.zd, x.pct, ct, ct === '' ? '' : 100 * ct / cib.total, x.plafond, x.k, (x.p1 || []).join(', '), x.indicateurs.map(function (i) { return i.id + ' ' + (Optim.NOMS_MODES[i.methode] || i.methode) + ' ' + fmt(i.poids_effectif, 1) + '/' + fmt(i.poids_equite, 1); }).join(' | ')];
+      })) });
+      h += p(b('À lire avant d\'utiliser ce résultat.') + ' Si le seul but était de couvrir le plus de zéro dose, la réponse mathématique serait de classer les districts sur le seul nombre de zéro dose ; les garde-fous l\'empêchent. Les poids proposés sont choisis par le calcul, pas par l\'atelier, et la recherche ne prouve pas qu\'il n\'existe pas mieux.');
+    }
+
+    // 8. Données manquantes et limites
+    var nSec = r ? 8 : 7;
+    h += '<h2>' + nSec + '. Données manquantes, valeurs douteuses et limites</h2>';
+    var avecManq = res.lignes.filter(function (l) { return l.manquants.length; });
+    h += p(avecManq.length ? avecManq.length + ' district(s) ont au moins une valeur manquante pour les indicateurs utilisés :' : 'Aucune valeur manquante pour les indicateurs utilisés.');
+    if (avecManq.length) h += '<ul>' + avecManq.map(function (l) { return '<li>' + esc(l.district) + ' : ' + esc(l.manquants.join(', ')) + '</li>'; }).join('') + '</ul>';
+    if (zdNeg.length) h += p(b(zdNeg.length + ' district(s) ont un nombre de zéro dose négatif') + ' (plus de vaccinés Penta1 que de cible, ce qui signale un dénominateur sous-estimé), comptés 0 dans ce rapport : ' + esc(zdNeg.sort(function (x, y) { return x[1] - y[1]; }).map(function (x) { return x[0] + ' (' + fmt(x[1], 0) + ')'; }).join(', ')) + '. Leur vrai nombre de zéro dose est inconnu.');
+    if (zdManq.length && ref) h += p('Sans valeur de zéro dose (comptés 0) : ' + esc(zdManq.join(', ')) + '.');
+    if (tri.length && zdTot) h += p('Les zéro dose sont concentrés : ' + esc(tri[0].district) + ' en regroupe à lui seul ' + pc(100 * tri[0].zd / zdTot) + ', ce qui fait dépendre tout objectif de couverture de ce district et de la qualité de sa cible.');
+    h += '<ul><li>Les zéro dose et la cible n\'ont pas forcément la même base de temps (voir la définition de chaque indicateur en section 2).</li>' +
+      '<li>L\'ECV n\'est représentative qu\'au niveau régional ; par district, l\'écart ECV − DHIS2 est un signal, pas une mesure précise.</li>' +
+      '<li>Le nombre de districts Priorité 1 n\'est pas confronté ici au financement ni à la capacité de mise en œuvre, comme Gavi le demande.</li>' +
+      '<li>Les chiffres dépendent des données présentes dans l\'application au moment du rapport ; ils changent si des données, des poids ou des indicateurs retenus sont modifiés.</li></ul>';
+
+    // 9. Points à trancher
+    h += '<h2>' + (nSec + 1) + '. Points à trancher par l\'atelier</h2><ul class="cases">' +
+      ['Objectif de couverture des zéro dose et nombre de districts Priorité 1 finançable.', 'Objectif en routine retenu (' + fmt(rt.pct, 1) + ' % dans ce rapport) et base (zéro dose ou cible).',
+        'Poids entre composantes et mode de classement.', 'Valeur de k, ou nombre de districts visé directement.', 'Règle de classement : union (effectif OU équité) ou noyau robuste (effectif ET équité).',
+        'Sens des indicateurs discutés et indicateurs à intégrer au paramétrage officiel.', 'Correction des dénominateurs des districts à zéro dose négatif et des données manquantes.']
+        .map(function (x) { return '<li>☐ ' + esc(x) + '</li>'; }).join('') + '</ul>';
+    (function () {
+      var estP = {}; nomsP1.forEach(function (n) { estP[n] = true; });
+      var prop = {}; if (r) r.meilleur.p1.forEach(function (x) { prop[x.district] = true; });
+      var useC = rt.base === 'cible' && cib, F = rt.pct / 100;
+      var tete = ['Région', 'District', 'Score effectif', 'Rang effectif', 'Classe effectif', 'Score équité', 'Rang équité', 'Classe équité', 'Classe union', 'Motif', 'Classe noyau robuste', 'Rang (' + scen.court + ')',
+        'Zéro dose' + (ref ? ' (' + ref + ', négatifs = 0)' : ''), 'Cible 0-11 mois' + (cib ? ' (' + cib.id + ')' : ''), 'Vaccinés en routine (P1, ' + rt.pct + ' %)', 'À rattraper (non P1, ' + rt.pct + ' %)'].concat(r ? ['P1 du paramétrage proposé'] : []).concat(['Données manquantes']);
+      var lig = res.lignes.slice().sort(function (x, y) { return (x[K[2]] || 1e9) - (y[K[2]] || 1e9); }).map(function (l) {
+        var v = useC ? (cib.par[l.district] > 0 ? cib.par[l.district] : 0) : (zd[l.district] || 0), e = !!estP[l.district];
+        return [l.region, l.district, l.score_effectif, l.rang_effectif, l.classe_effectif, l.score_equite, l.rang_equite, l.classe_equite, l.classe_union, l.motif, l.classe_intersection, l[K[2]],
+          zd[l.district] === undefined ? '' : zd[l.district], cib && typeof cib.par[l.district] === 'number' ? cib.par[l.district] : '', e ? v * F : '', e ? '' : v * F].concat(r ? [prop[l.district] ? 'oui' : 'non'] : []).concat([l.manquants.join(', ')]);
+      });
+      XL.unshift({ nom: 'Indicateurs', lignes: [['Indicateur', 'Libellé', 'Composante', 'Type', 'Sens', 'Mode de classement', 'Poids effectif', 'Poids équité', 'Source']].concat(inds.map(function (i) { return [i.id, i.libelle, comp(i.composante).nom, i.type || '', i.sens === '-' ? '−' : '+', nomMethode(i), i.poids_effectif, i.poids_equite, i.source || '']; })) });
+      XL.unshift({ nom: 'Districts', lignes: [tete].concat(lig) });
+      XL.unshift({ nom: 'Résumé', lignes: [['Élément', 'Valeur'], ['Rapport', sim ? 'Simulation (non enregistrée)' : 'Paramétrage officiel'], ['Généré le', quand.toLocaleString('fr-FR')], ['Version de l\'application', VERSION_UI],
+        ['Scénario', scen.nom], ['k', st.k], ['Indicateurs utilisés', inds.length], ['Districts Priorité 1', P1.length], ['Districts', nD], ['Zéro dose dans les P1', zP1], ['Total zéro dose (négatifs = 0)', zdTot], ['% des zéro dose', pZ === null ? '' : pZ],
+        ['Cible 0-11 mois dans les P1', cP1 === null ? '' : cP1], ['Cible nationale', cib ? cib.total : ''], ['% de la cible', cib ? 100 * cP1 / cib.total : ''], ['Objectif en routine (%)', rt.pct], ['Base de l\'objectif', useC ? 'Cible 0-11 mois' : 'Zéro dose'],
+        ['Minimum théorique (même couverture)', nMin], ['Districts Priorité 1 (liste)', nomsP1.join(', ')]] });
+    })();
+    h += '<p class="meta">Calcul : moteur de l\'application (même règles que la feuille « Calculs » du Google Sheet). Sources des indicateurs : colonne « source » de chaque indicateur (onglet Indicateurs & données). Référence : Gavi, « Using Data for Subnational Prioritization ».</p>';
+    return h;
+  }
+  var CSS_RAPPORT = 'body{font-family:Georgia,"Times New Roman",serif;color:#1d2433;line-height:1.5;margin:0}' +
+    '.rp-page{max-width:880px;margin:0 auto;padding:28px 36px 60px;background:#fff}' +
+    '.rp-page h1{font-size:1.6rem;margin:0 0 4px;color:#123b6d}.rp-page h2{font-size:1.2rem;color:#123b6d;border-bottom:2px solid #d6e2f0;padding-bottom:3px;margin:26px 0 8px;page-break-after:avoid}' +
+    '.rp-page h3{font-size:1rem;margin:16px 0 6px;page-break-after:avoid}.rp-page p{margin:6px 0 8px;text-align:justify}.rp-page .meta{color:#5d6b7e;font-size:.85rem}' +
+    '.rp-page table{border-collapse:collapse;width:100%;margin:8px 0 12px;font-family:Arial,Helvetica,sans-serif;font-size:.8rem;page-break-inside:auto}.rp-page tr{page-break-inside:avoid}' +
+    '.rp-page th{background:#eef3f9;text-align:left;padding:4px 6px;border:1px solid #cfd9e6}.rp-page td{padding:3px 6px;border:1px solid #dde4ee;vertical-align:top}' +
+    '.rp-page table.serre td{padding:2px 5px}.rp-page ul{margin:4px 0 10px 20px;padding:0}.rp-page ul.cases{list-style:none;margin-left:4px}';
+  // ---- classeur Excel (.xlsx) sans bibliothèque : zip non compressé + SpreadsheetML minimal
+  var CRC_T = null;
+  function crc32(u8) {
+    if (!CRC_T) { CRC_T = new Uint32Array(256); for (var n = 0; n < 256; n++) { var c = n; for (var k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; CRC_T[n] = c >>> 0; } }
+    var x = 0xFFFFFFFF; for (var i = 0; i < u8.length; i++) x = CRC_T[(x ^ u8[i]) & 0xFF] ^ (x >>> 8); return (x ^ 0xFFFFFFFF) >>> 0;
+  }
+  function zipStocke(fichiers) { // [{nom, texte}] → Blob (méthode « stockée »)
+    var enc = new TextEncoder(), parts = [], central = [], off = 0;
+    var u16 = function (v) { return [v & 255, (v >>> 8) & 255]; }, u32 = function (v) { return [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, (v >>> 24) & 255]; };
+    fichiers.forEach(function (f) {
+      var nom = enc.encode(f.nom), data = enc.encode(f.texte), crc = crc32(data);
+      var loc = [].concat(u32(0x04034b50), u16(20), u16(0x0800), u16(0), u16(0), u16(0x21), u32(crc), u32(data.length), u32(data.length), u16(nom.length), u16(0));
+      parts.push(new Uint8Array(loc), nom, data);
+      central.push([].concat(u32(0x02014b50), u16(20), u16(20), u16(0x0800), u16(0), u16(0), u16(0x21), u32(crc), u32(data.length), u32(data.length), u16(nom.length), u16(0), u16(0), u16(0), u16(0), u32(0), u32(off)), nom);
+      off += loc.length + nom.length + data.length;
+    });
+    var tailleC = 0, cp = [];
+    for (var i = 0; i < central.length; i += 2) { var h = new Uint8Array(central[i]); cp.push(h, central[i + 1]); tailleC += h.length + central[i + 1].length; }
+    var fin = new Uint8Array([].concat(u32(0x06054b50), u16(0), u16(0), u16(fichiers.length), u16(fichiers.length), u32(tailleC), u32(off), u16(0)));
+    return new Blob(parts.concat(cp, [fin]), { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  }
+  function classeurXlsx(feuilles) {
+    var x = function (s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, ''); };
+    var col = function (n) { var s = ''; n++; while (n > 0) { var m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); } return s; };
+    var vus = {}, noms = feuilles.map(function (f) { var n = String(f.nom).replace(/[\[\]:*?\/\\]/g, ' ').slice(0, 31), b = n, k = 2; while (vus[n.toLowerCase()]) n = b.slice(0, 28) + ' ' + (k++); vus[n.toLowerCase()] = true; return n; });
+    var fichiers = [
+      { nom: '[Content_Types].xml', texte: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' +
+        feuilles.map(function (f, i) { return '<Override PartName="/xl/worksheets/sheet' + (i + 1) + '.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'; }).join('') + '</Types>' },
+      { nom: '_rels/.rels', texte: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>' },
+      { nom: 'xl/workbook.xml', texte: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>' +
+        noms.map(function (n, i) { return '<sheet name="' + x(n) + '" sheetId="' + (i + 1) + '" r:id="rId' + (i + 1) + '"/>'; }).join('') + '</sheets></workbook>' },
+      { nom: 'xl/_rels/workbook.xml.rels', texte: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+        feuilles.map(function (f, i) { return '<Relationship Id="rId' + (i + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet' + (i + 1) + '.xml"/>'; }).join('') +
+        '<Relationship Id="rId' + (feuilles.length + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>' },
+      { nom: 'xl/styles.xml', texte: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="#,##0.##"/></numFmts><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts>' +
+        '<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFEEF3F9"/><bgColor indexed="64"/></patternFill></fill></fills>' +
+        '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
+        '<cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs>' +
+        '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>' }
+    ];
+    feuilles.forEach(function (f, i) {
+      var larg = [];
+      var rows = f.lignes.map(function (l, r) {
+        return '<row r="' + (r + 1) + '">' + l.map(function (v, c) {
+          var ref = col(c) + (r + 1), t = v === null || v === undefined ? '' : v;
+          larg[c] = Math.min(60, Math.max(larg[c] || 8, String(typeof t === 'number' ? Math.round(t * 100) / 100 : t).length + 2));
+          if (typeof t === 'number' && isFinite(t)) return '<c r="' + ref + '"' + (r === 0 ? ' s="1"' : (Math.round(t) === t ? '' : ' s="2"')) + '><v>' + t + '</v></c>';
+          if (t === '') return '';
+          return '<c r="' + ref + '" t="inlineStr"' + (r === 0 ? ' s="1"' : '') + '><is><t xml:space="preserve">' + x(t) + '</t></is></c>';
+        }).join('') + '</row>';
+      }).join('');
+      fichiers.push({ nom: 'xl/worksheets/sheet' + (i + 1) + '.xml', texte: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"' + (i === 0 ? ' tabSelected="1"' : '') + '><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>' +
+        '<cols>' + larg.map(function (w, c) { return '<col min="' + (c + 1) + '" max="' + (c + 1) + '" width="' + w + '" customWidth="1"/>'; }).join('') + '</cols><sheetData>' + rows + '</sheetData></worksheet>' });
+    });
+    return zipStocke(fichiers);
+  }
+  A.classeurXlsx = classeurXlsx;
+  function ouvrirRapport(sim) {
+    var corps = rapportHTML(sim);
+    var ov = $('#rapport-ov'); if (ov) ov.remove();
+    ov = document.createElement('div'); ov.id = 'rapport-ov';
+    ov.innerHTML = '<style>#rapport-ov{position:fixed;inset:0;z-index:9999;background:#e9edf2;overflow:auto}' + CSS_RAPPORT.replace(/body\{[^}]*\}/, '') +
+      '.rp-barre{position:sticky;top:0;z-index:2;display:flex;gap:8px;justify-content:center;padding:10px;background:#123b6d}' +
+      '@media print{body.rapport-ouvert>*:not(#rapport-ov){display:none!important}#rapport-ov{position:static;overflow:visible;background:#fff}.rp-barre{display:none!important}.rp-page{max-width:none;padding:0}}</style>' +
+      '<div class="rp-barre"><button class="btn primaire" id="rp-imprimer">🖨 Imprimer / enregistrer en PDF</button><button class="btn" id="rp-word">⬇ Word</button><button class="btn" id="rp-excel">⬇ Excel</button><button class="btn" id="rp-fermer">✕ Fermer</button></div>' +
+      '<div class="rp-page" id="rp-page">' + corps + '</div>';
+    document.body.appendChild(ov); document.body.classList.add('rapport-ouvert'); ov.scrollTop = 0;
+    var fermer = function () { ov.remove(); document.body.classList.remove('rapport-ouvert'); document.removeEventListener('keydown', esc_); };
+    var esc_ = function (e) { if (e.key === 'Escape') fermer(); }; document.addEventListener('keydown', esc_);
+    $('#rp-fermer').onclick = fermer;
+    $('#rp-imprimer').onclick = function () { window.print(); };
+    var feuilles = rapportHTML.feuilles, nomF = 'rapport_priorisation_' + new Date().toISOString().slice(0, 10);
+    var telecharger = function (blob, nom) { var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = nom; document.body.appendChild(a); a.click(); a.remove(); };
+    $('#rp-word').onclick = function () {
+      // document Word (HTML au format Word, .doc) : s'ouvre et s'enregistre directement dans Word
+      var doc = '<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" xmlns="http://www.w3.org/TR/REC-html40"><head><meta charset="utf-8"><meta name="ProgId" content="Word.Document">' +
+        '<title>Rapport de priorisation des districts</title><!--[if gte mso 9]><xml><w:WordDocument><w:View>Print</w:View><w:Zoom>100</w:Zoom></w:WordDocument></xml><![endif]-->' +
+        '<style>@page{size:21cm 29.7cm;margin:1.8cm 1.6cm}' + CSS_RAPPORT + '</style></head><body><div class="rp-page">' + corps + '</div></body></html>';
+      telecharger(new Blob(['\ufeff' + doc], { type: 'application/msword' }), nomF + '.doc');
+    };
+    $('#rp-excel').onclick = function () { telecharger(classeurXlsx(feuilles), nomF + '.xlsx'); };
+  }
+  // ---- données brutes : valeurs telles qu'elles sont dans les données, sans score, sans pondération, sans composite
+  function blocBrut(d, inds, nomsP1, cib) {
+    var val = {}; d.valeurs.forEach(function (v) { (val[v[1]] = val[v[1]] || {})[v[0]] = v[2]; });
+    var num = function (id, dn) { var x = (val[id] || {})[dn]; return typeof x === 'number' && isFinite(x) ? x : null; };
+    var N = A.tb.brutN || 20, estP1 = {}; nomsP1.forEach(function (n) { estP1[n] = true; });
+    // rang de chaque district sur chaque indicateur, dans le sens de priorité de l'indicateur (+ : plus grand d'abord ; − : plus petit d'abord)
+    var rang = {};
+    inds.forEach(function (i) {
+      var l = d.districts.map(function (x) { return { d: x.district, v: num(i.id, x.district) }; }).filter(function (x) { return x.v !== null; });
+      l.sort(function (a, b) { return i.sens === '-' ? a.v - b.v : b.v - a.v; });
+      rang[i.id] = {};
+      for (var j = 0; j < l.length;) { var k = j; while (k + 1 < l.length && l[k + 1].v === l[j].v) k++; var rm = (j + 1 + k + 1) / 2; for (var t = j; t <= k; t++) rang[i.id][l[t].d] = rm; j = k + 1; }
+    });
+    // rang global : moyenne (simple ou pondérée) des rangs du district sur les indicateurs où il a une valeur, puis classement de ces moyennes
+    var modeG = A.tb.brutMode || 'simple', cleW = modeG === 'effectif' ? 'poids_effectif' : modeG === 'equite' ? 'poids_equite' : null;
+    var indsG = inds.filter(function (i) { return !cleW || (Number(i[cleW]) || 0) > 0; });
+    var moy = {}, nInd = {};
+    d.districts.forEach(function (x) {
+      var sw = 0, s = 0, n = 0;
+      indsG.forEach(function (i) { var r = rang[i.id][x.district]; if (r === undefined) return; var w = cleW ? Number(i[cleW]) || 0 : 1; s += w * r; sw += w; n++; });
+      moy[x.district] = sw > 0 ? s / sw : null; nInd[x.district] = n;
+    });
+    var ordG = d.districts.filter(function (x) { return moy[x.district] !== null; }).sort(function (a, b) { return moy[a.district] - moy[b.district]; });
+    var rangG = {}; for (var j2 = 0; j2 < ordG.length;) { var k2 = j2; while (k2 + 1 < ordG.length && Math.abs(moy[ordG[k2 + 1].district] - moy[ordG[j2].district]) < 1e-12) k2++; for (var t2 = j2; t2 <= k2; t2++) rangG[ordG[t2].district] = j2 + 1; j2 = k2 + 1; }
+    var tri = A.tb.brutTri && (A.tb.brutTri === 'top' || A.tb.brutTri === 'global' || inds.some(function (i) { return i.id === A.tb.brutTri; })) ? A.tb.brutTri : 'global';
+    var lignes = d.districts.map(function (x) {
+      var nTop = 0; inds.forEach(function (i) { var r = rang[i.id][x.district]; if (r && r <= N) nTop++; });
+      return { x: x, nTop: nTop };
+    });
+    var cle = function (L) { if (tri === 'top') return -L.nTop; if (tri === 'global') return rangG[L.x.district] || 1e9; var r = rang[tri][L.x.district]; return r ? r : 1e9; };
+    lignes.sort(function (a, b) { return cle(a) - cle(b) || a.x.district.localeCompare(b.x.district); });
+    var flech = function (id) { return tri === id ? ' ▼' : ''; };
+    var h = '<div class="carte" id="brut-carte"><div class="actions" style="justify-content:space-between"><h3 style="margin:0">📊 Données brutes, sans recalcul</h3><span><button class="btn petit" id="brut-xlsx">⬇ Excel</button> <button class="btn petit" id="brut-fermer">✕ Fermer</button></span></div>' +
+      '<p class="small muted">Les valeurs sont affichées <b>telles qu\'elles sont dans les données</b> (feuille « Donnees »), sans score, sans mode de classement, sans poids. Des unités différentes (enfants, taux, km, cas) ne pouvant pas s\'additionner, on ne combine que des <b>rangs</b> : chaque indicateur classe d\'abord les districts sur sa valeur brute, dans son sens de priorité (+ : la plus grande valeur d\'abord ; − : la plus petite), puis le <b>rang global</b> classe les districts selon la moyenne de leurs rangs. ' +
+      'La colonne « Dans les N premiers » compte, pour chaque district, le nombre d\'indicateurs où il figure parmi les N premiers : c\'est un simple comptage, pas une pondération. Cliquez sur un en-tête pour trier par cet indicateur.</p>' +
+      (function () {
+        var K = nomsP1.length || N, top = ordG.slice(0, K).map(function (x) { return x.district; }), communs = top.filter(function (n) { return estP1[n]; }).length;
+        var zd = {}, ref = A.tb.refZD, zt = 0; if (ref) d.valeurs.forEach(function (v) { if (v[1] === ref && typeof v[2] === 'number') { zd[v[0]] = Math.max(0, v[2]); zt += Math.max(0, v[2]); } });
+        var zTop = top.reduce(function (s, n) { return s + (zd[n] || 0); }, 0), zP1 = nomsP1.reduce(function (s, n) { return s + (zd[n] || 0); }, 0);
+        return '<div class="bandeau info"><span class="ico">🏁</span><div><b>Résultat sur les rangs bruts</b> (rang global = moyenne ' + (cleW ? 'pondérée par les poids « ' + (modeG === 'effectif' ? 'orienté effectif' : 'orienté équité') + ' »' : 'simple') + ' des rangs sur ' + indsG.length + (indsG.length > 1 ? ' indicateurs' : ' indicateur') + ') : les <b>' + K + ' premiers</b>' + (nomsP1.length ? ' (autant que de districts P1 dans le classement calculé)' : '') + ' sont ' + esc(top.join(', ')) + '.' +
+          (ref && zt ? ' Ils regroupent <b>' + fmt(zTop, 0) + ' enfants zéro dose (' + pc(100 * zTop / zt) + ')</b>' + (cib ? ' et ' + cibleTxt(cib, top) + ' enfants cibles 0-11 mois' : '') + (nomsP1.length ? ', contre ' + fmt(zP1, 0) + ' (' + pc(100 * zP1 / zt) + ') pour les P1 du classement calculé' : '') + '.' : '') +
+          (nomsP1.length ? ' Districts communs aux deux listes : <b>' + communs + ' sur ' + K + '</b>.' : '') + '</div></div>';
+      })() +
+      '<div class="actions small"><label>Rang global : <select id="brut-mode"><option value="simple"' + (modeG === 'simple' ? ' selected' : '') + '>moyenne simple des rangs</option><option value="effectif"' + (modeG === 'effectif' ? ' selected' : '') + '>moyenne pondérée (poids orienté effectif)</option><option value="equite"' + (modeG === 'equite' ? ' selected' : '') + '>moyenne pondérée (poids orienté équité)</option></select></label>' +
+      '<label>N premiers : <input type="number" id="brut-n" min="1" max="' + d.districts.length + '" value="' + N + '" style="width:70px"></label><span class="muted">' + inds.length + ' indicateur(s) de la sélection affichée ; la colonne « P1 » rappelle le classement calculé, pour comparaison.</span></div>' +
+      '<div class="table-wrap" style="max-height:520px"><table class="t"><thead><tr><th class="n">#</th><th>District</th><th>Région</th>' +
+      '<th class="n" data-brut-tri="global" style="cursor:pointer" title="Rang de la moyenne des rangs du district">Rang global' + flech('global') + '</th><th class="n">Rang moyen (nb d\'indicateurs)</th>' +
+      '<th class="n" data-brut-tri="top" style="cursor:pointer" title="Nombre d\'indicateurs où le district est parmi les N premiers">Dans les ' + N + ' premiers' + flech('top') + '</th><th>P1 (classement calculé)</th>' +
+      inds.map(function (i) { return '<th class="n" data-brut-tri="' + esc(i.id) + '" style="cursor:pointer" title="' + esc(i.libelle + ' (' + (i.unite || '') + ', sens ' + (i.sens === '-' ? '−' : '+') + ')') + '">' + esc(i.id) + ' ' + (i.sens === '-' ? '↓' : '↑') + flech(i.id) + '</th>'; }).join('') + '</tr></thead><tbody>' +
+      lignes.map(function (L, j) {
+        return '<tr><td class="n">' + (j + 1) + '</td><td>' + esc(L.x.district) + '</td><td>' + esc(L.x.region) + '</td><td class="n"><b>' + (rangG[L.x.district] || '–') + '</b></td><td class="n">' + (moy[L.x.district] === null ? '–' : fmt(moy[L.x.district], 1)) + ' <span class="small muted">(' + nInd[L.x.district] + ')</span></td><td class="n"><b>' + L.nTop + '</b>/' + inds.length + '</td><td>' + (estP1[L.x.district] ? '✓' : '') + '</td>' +
+          inds.map(function (i) { var v = num(i.id, L.x.district), r = rang[i.id][L.x.district]; return '<td class="n"' + (r && r <= N ? ' style="background:#fdeaea"' : '') + '>' + (v === null ? '<span class="muted">manquant</span>' : esc(fmtBrut(v)) + ' <span class="small muted">(' + r + ')</span>') + '</td>'; }).join('') + '</tr>';
+      }).join('') + '</tbody></table></div>' +
+      '<p class="small muted">Entre parenthèses : rang du district sur l\'indicateur (1 = le plus prioritaire ; ex aequo = rang moyen, par exemple 12,5). Rang moyen : moyenne de ces rangs sur les indicateurs où le district a une valeur (nombre entre parenthèses) ; un indicateur manquant est simplement écarté de la moyenne, sans valeur imputée. Fond rose : parmi les ' + N + ' premiers. Affichage arrondi ; le fichier Excel contient les valeurs exactes. Une valeur manquante n\'est ni imputée ni classée.</p></div>';
+    blocBrut.feuilles = [{ nom: 'Données brutes', lignes: [['Région', 'District', 'Rang global', 'Rang moyen', 'Nb d\'indicateurs avec valeur', 'Dans les ' + N + ' premiers (nb d\'indicateurs)', 'P1 (classement calculé)'].concat(inds.map(function (i) { return i.id + ' ' + i.libelle; })).concat(inds.map(function (i) { return 'Rang ' + i.id; }))]
+      .concat(lignes.map(function (L) { return [L.x.region, L.x.district, rangG[L.x.district] || '', moy[L.x.district] === null ? '' : moy[L.x.district], nInd[L.x.district], L.nTop, estP1[L.x.district] ? 'oui' : 'non'].concat(inds.map(function (i) { var v = num(i.id, L.x.district); return v === null ? '' : v; })).concat(inds.map(function (i) { return rang[i.id][L.x.district] || ''; })); })) },
+      { nom: 'Indicateurs', lignes: [['Indicateur', 'Libellé', 'Unité', 'Sens', 'Source']].concat(inds.map(function (i) { return [i.id, i.libelle, i.unite || '', i.sens === '-' ? '−' : '+', i.source || '']; })) }];
+    return h;
+  }
+  // ---- objectif en routine (simulateur) : enfants vaccinés dans les districts P1 et reste à rattraper (P1 et hors P1)
+  function routineParams() { var s = A.sim || {}; if (!s.routine) s.routine = { pct: 90, base: 'zd' }; return s.routine; }
+  function blocRoutine(d, nomsP1, cib) {
+    var r = routineParams(), estP1 = {}; nomsP1.forEach(function (n) { estP1[n] = true; });
+    var par = {}, nomBase, ref = A.tb.refZD;
+    if (r.base === 'cible') { if (cib) { par = cib.par; nomBase = 'enfants cibles 0-11 mois (' + cib.id + ')'; } }
+    else if (ref) { d.valeurs.forEach(function (v) { if (v[1] === ref && typeof v[2] === 'number' && isFinite(v[2])) par[v[0]] = v[2]; }); nomBase = 'enfants zéro dose (' + ref + ')'; }
+    var b1 = 0, bn = 0, neg = 0, manq = [];
+    d.districts.forEach(function (x) { var v = par[x.district]; if (typeof v !== 'number') { manq.push(x.district); return; } if (v < 0) { neg++; v = 0; } if (estP1[x.district]) b1 += v; else bn += v; });
+    var tot = b1 + bn, f = r.pct / 100, vac = b1 * f, rattr = bn * f, vise = tot * f, horsObj = tot - vise;
+    var p = function (x) { return tot ? ' <span class="small muted">(' + pc(100 * x / tot) + ')</span>' : ''; };
+    var h = '<div class="carte" id="routine"><h3>💉 Objectif en routine</h3>' +
+      '<div class="actions" style="margin-bottom:8px"><label class="champ" style="margin:0"><span>Objectif en routine dans les districts Priorité 1 (%)</span><input type="number" id="rt-pct" min="0" max="100" step="1" value="' + esc(r.pct) + '" style="width:110px"></label>' +
+      '<label class="champ" style="margin:0"><span>Appliqué aux</span><select id="rt-base"><option value="zd"' + (r.base !== 'cible' ? ' selected' : '') + '>enfants zéro dose' + (ref ? ' (' + esc(ref) + ')' : '') + '</option>' +
+      '<option value="cible"' + (r.base === 'cible' ? ' selected' : '') + (cib ? '' : ' disabled') + '>enfants cibles 0-11 mois' + (cib ? ' (' + esc(cib.id) + ')' : ' (indisponible)') + '</option></select></label></div>';
+    if (!nomBase) return h + '<p class="small muted">Aucune donnée de référence pour cette base : rien n\'est calculé.</p></div>';
+    h += '<div class="kpis" style="margin-bottom:6px">' +
+      '<div class="kpi" id="rt-vac"><div class="v" style="color:#2f7d4f">' + fmt(vac, 0) + p(vac) + '</div><div class="l">vaccinés en routine dans les ' + nomsP1.length + ' districts Priorité 1 (' + fmt(r.pct, 1) + ' % de ' + fmt(b1, 0) + ')</div></div>' +
+      '<div class="kpi" id="rt-np1"><div class="v" style="color:var(--p1)">' + fmt(rattr, 0) + p(rattr) + '</div><div class="l">restent à rattraper dans les ' + (d.districts.length - nomsP1.length) + ' districts non Priorité 1 (' + fmt(r.pct, 1) + ' % de ' + fmt(bn, 0) + ')</div></div>' +
+      '<div class="kpi" id="rt-tot"><div class="v">' + fmt(vise, 0) + p(vise) + '</div><div class="l">enfants visés par l\'objectif au total (' + fmt(r.pct, 1) + ' % de ' + fmt(tot, 0) + ' ' + esc(nomBase) + ')</div></div>' +
+      '<div class="kpi" id="rt-hors"><div class="v" style="color:#8a7440">' + fmt(horsObj, 0) + p(horsObj) + '</div><div class="l">au-delà de l\'objectif (non comptés), P1 et non P1</div></div></div>' +
+      '<p class="small muted">Calcul : vaccinés en P1 = objectif × ' + esc(nomBase) + ' des districts P1 ; à rattraper hors P1 = objectif × ' + esc(nomBase) + ' des districts non P1 ; vaccinés P1 + à rattraper = enfants visés par l\'objectif. Le scénario utilisé est celui choisi ci-dessus. ' +
+      (neg ? neg + ' valeur(s) négative(s) comptée(s) 0. ' : '') + (manq.length ? 'Sans valeur (comptés 0) : ' + esc(manq.join(', ')) + '. ' : '') + 'L\'objectif n\'est pas enregistré dans les paramétrages.</p></div>';
+    return h;
   }
   function cibleTxt(c, noms) { var t = c.somme(noms); return fmt(t, 0) + ' (' + pc(100 * t / c.total) + ')'; }
   function cibleNote(c) {
@@ -1433,6 +1856,7 @@ var App = (function () {
   A.enregistrerVue = enregistrerVue; A.aller = aller; A.demarrer = demarrer; A.init = init; A.cartesMethodes = cartesMethodes; A.nomMethode = nomMethode;
   A.indicateursSim = function () { return indicateursSim(); };
   A.cibleRef = function (d) { return cibleRef(d); };
+  A.rapportHTML = function (sim) { return rapportHTML(sim); };
   A.listeResultats = listeResultats; A.vueResultats = vueResultats; A.demarrerSuivi = demarrerSuivi; A.construireOnglets = construireOnglets;
   return A;
 })();
