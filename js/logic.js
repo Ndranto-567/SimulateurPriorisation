@@ -28,6 +28,7 @@ var Logic = (function () {
     Propositions_methodes: ['horodatage', 'id_appareil', 'nom', 'indicateur', 'methode', 'parametre', 'commentaire'],
     Journal: ['horodatage', 'action', 'detail'],
     Parametrages: ['id', 'horodatage', 'nom', 'auteur', 'id_appareil', 'description', 'contenu'],
+    Historique_valeurs: ['horodatage', 'district', 'indicateur', 'ancienne_valeur', 'nouvelle_valeur', 'motif'],
     Resultats_tests: ['id_parametrage', 'nom_parametrage', 'horodatage', 'region', 'district', 'score_effectif', 'rang_effectif', 'classe_effectif',
       'score_equite', 'rang_equite', 'classe_equite', 'ecart_reduit_max', 'rang_union', 'classe_union', 'motif_union',
       'ecart_reduit_min', 'rang_intersection', 'classe_intersection', 'donnees_manquantes', 'scores_indicateurs']
@@ -812,6 +813,74 @@ var Logic = (function () {
   }
 
   // effacement des données de test (n'affecte ni les indicateurs, ni les données des districts, ni les méthodes et poids)
+  // ---------- gestion des valeurs une à une (onglet « Gestion des données » de la page admin) ----------
+  // modifs = [{ district, indicateur, valeur (nombre ou null = vider), avant (valeur vue par la page) }].
+  // Une cellule changée entre-temps dans le Sheet (par un autre administrateur ou à la main) bloque l'enregistrement
+  // (conflit), sauf « forcer ». Chaque changement est tracé dans la feuille « Historique_valeurs ».
+  function egalVal(a, b) {
+    if (a === null || a === undefined || b === null || b === undefined) return (a === null || a === undefined) && (b === null || b === undefined);
+    return Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a), Math.abs(b));
+  }
+  function modifierValeurs(store, req) {
+    verifierAdmin(store, req);
+    var mods = req.modifs;
+    if (!mods || !mods.length) throw err('Aucune modification à enregistrer.');
+    if (mods.length > 5000) throw err('Trop de modifications en une fois (5 000 au maximum).');
+    var motif = str(req.motif).slice(0, 300);
+    return store.withLock(function () {
+      var dist = {}, inds = {};
+      store.read('Districts').forEach(function (d) { dist[str(d.district)] = true; });
+      store.read('Indicateurs').forEach(function (i) { inds[str(i.id)] = true; });
+      var rows = store.read('Donnees'), idx = {}, doublons = {};
+      rows.forEach(function (r, k) { var c = str(r.district) + '\u0001' + str(r.indicateur); if (idx[c] === undefined) idx[c] = k; else doublons[k] = c; });
+      var vues = {}, conflits = [], ok = [];
+      mods.forEach(function (m) {
+        var d = str(m.district), i = str(m.indicateur), c = d + '\u0001' + i;
+        if (!dist[d]) throw err('District inconnu : ' + d);
+        if (!inds[i]) throw err('Indicateur inconnu : ' + i);
+        if (vues[c]) throw err('Valeur modifiée deux fois : ' + d + ' / ' + i);
+        vues[c] = true;
+        var v = m.valeur === null || m.valeur === undefined || m.valeur === '' ? null : Number(m.valeur);
+        if (v !== null && !isFinite(v)) throw err('Valeur non numérique pour ' + d + ' / ' + i + ' : ' + m.valeur);
+        var actuel = idx[c] === undefined ? null : num(rows[idx[c]].valeur, null);
+        if (!req.forcer && m.hasOwnProperty('avant') && !egalVal(actuel, m.avant === '' ? null : m.avant)) conflits.push(d + ' / ' + i + ' : ' + (actuel === null ? 'vide' : actuel) + ' dans le Sheet');
+        if (!egalVal(actuel, v)) ok.push({ c: c, d: d, i: i, v: v, actuel: actuel });
+      });
+      if (conflits.length) {
+        var e = err('Conflit d\'écriture : ' + conflits.length + ' valeur(s) ont changé dans le Google Sheet depuis le chargement de cette page (' + conflits.slice(0, 5).join(' ; ') + (conflits.length > 5 ? '…' : '') + '). Rien n\'a été enregistré.');
+        e.conflit = { feuilles: ['Donnees (' + conflits.length + ' valeur(s) changée(s) entre-temps)'], derniere: { horodatage: '', action: 'valeurs changées', detail: conflits.slice(0, 5).join(' ; ') } };
+        throw e;
+      }
+      if (!ok.length) return { ok: true, nb: 0 };
+      var quand = store.now(), hist = [], touche = {};
+      ok.forEach(function (x) {
+        var k = idx[x.c];
+        if (k === undefined) { rows.push({ district: x.d, indicateur: x.i, valeur: x.v === null ? '' : x.v, periode: '', source: 'saisie manuelle (admin)' }); idx[x.c] = rows.length - 1; }
+        else rows[k].valeur = x.v === null ? '' : x.v;
+        touche[x.c] = true;
+        hist.push({ horodatage: quand, district: x.d, indicateur: x.i, ancienne_valeur: x.actuel === null ? '' : x.actuel, nouvelle_valeur: x.v === null ? '' : x.v, motif: motif });
+      });
+      // une ligne en double pour un district/indicateur modifié serait additionnée dans « Calculs » : on la retire
+      var nbDbl = 0;
+      rows = rows.filter(function (r, k) { if (doublons[k] && touche[doublons[k]]) { nbDbl++; return false; } return true; });
+      store.write('Donnees', rows);
+      store.append('Historique_valeurs', hist);
+      var parInd = {};
+      ok.forEach(function (x) { parInd[x.i] = (parInd[x.i] || 0) + 1; });
+      journal(store, 'valeurs', ok.length + ' valeur(s) modifiée(s) (' + Object.keys(parInd).map(function (i) { return i + ' : ' + parInd[i]; }).join(', ') + ')' + (motif ? ' – motif : ' + motif : '') + (nbDbl ? ' ; ' + nbDbl + ' ligne(s) en double retirée(s)' : ''));
+      var calc = indicateurs(store).some(function (i) { return i.retenu; }) ? regenerer(store) : null;
+      return { ok: true, nb: ok.length, doublons_retires: nbDbl, calculs: calc };
+    });
+  }
+  function historiqueValeurs(store, req) {
+    verifierAdmin(store, req);
+    var h = store.read('Historique_valeurs');
+    var max = Math.min(Math.max(Number(req.max) || 300, 1), 2000);
+    return { ok: true, total: h.length, lignes: h.slice(-max).reverse().map(function (r) {
+      return { horodatage: str(r.horodatage), district: str(r.district), indicateur: str(r.indicateur), ancienne: num(r.ancienne_valeur, null), nouvelle: num(r.nouvelle_valeur, null), motif: str(r.motif) };
+    }) };
+  }
+
   function effacerTests(store, req) {
     verifierAdmin(store, req);
     if (str(req.confirmation) !== 'EFFACER') throw err('Confirmation manquante : tapez EFFACER.');
@@ -906,7 +975,8 @@ var Logic = (function () {
     sauverMethodes: sauverMethodes, sauverPoids: sauverPoids, genererFormules: genererFormules, listeVotes: listeVotes,
     enregistrerParametrage: enregistrerParametrage, supprimerParametrage: supprimerParametrage,
     acces: function () { return { ok: true }; },
-    effacerTests: effacerTests, ecrireSources: ecrireSources, importerSauvegarde: importerSauvegarde
+    effacerTests: effacerTests, ecrireSources: ecrireSources, importerSauvegarde: importerSauvegarde,
+    modifierValeurs: modifierValeurs, historiqueValeurs: historiqueValeurs
   };
   var PUBLIQUES = { acces: 1, etat: 1, voter: 1, proposerMethode: 1, donnees: 1, enregistrerParametrage: 1, supprimerParametrage: 1 };
 

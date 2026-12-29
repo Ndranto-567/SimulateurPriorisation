@@ -692,14 +692,185 @@
     });
   };
 
+
+  // ---------------------------------------------------------------- A+. gestion des données (consulter / modifier une à une)
+  // Grille districts × indicateurs lue dans la feuille Donnees ; chaque cellule se modifie ou se vide. Seules les cellules
+  // changées sont envoyées (action modifierValeurs), avec la valeur vue à l'ouverture pour détecter un changement
+  // fait entre-temps dans le Sheet. Chaque changement est tracé dans la feuille « Historique_valeurs ».
+  var G = A.gestion = A.gestion || { comp: '', ind: '', rech: '', manq: false, modifs: {} };
+  function nbModifs() { return Object.keys(G.modifs).length; }
+  window.addEventListener('beforeunload', function (ev) { if (nbModifs()) { ev.preventDefault(); ev.returnValue = ''; } });
+  function lireNombre(t) {
+    t = String(t === null || t === undefined ? '' : t).trim().replace(/[\s\u00a0\u202f]/g, '');
+    if (t === '') return null;
+    if (/^-?\d{1,3}(\.\d{3})+,\d+$/.test(t)) t = t.replace(/\./g, ''); // 1.234,5
+    t = t.replace(',', '.');
+    var x = Number(t);
+    return isFinite(x) && /^[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?$/i.test(t) ? x : NaN;
+  }
+  function ecrireNombre(v) { return v === null || v === undefined ? '' : String(v).replace('.', ','); }
+  function vueGestion(m) {
+    var e = A.etat;
+    if (G.fermerModale) { G.fermerModale(); G.fermerModale = null; }
+    m.innerHTML = '<div class="carte center muted"><span class="spin"></span> Chargement des données…</div>';
+    A.chargerDonnees(true).then(function (d) {
+      var orig = {};
+      d.valeurs.forEach(function (v) { var c = v[0] + '\u0001' + v[1]; if (!(c in orig)) orig[c] = v[2]; });
+      // modifications en mémoire dont la valeur d'origine a changé dans le Sheet depuis : on les garde, mais on les signale
+      var changees = [];
+      Object.keys(G.modifs).forEach(function (k) {
+        var mo = G.modifs[k], now = k in orig ? orig[k] : null;
+        if ((now === null) !== (mo.avant === null) || (now !== null && Math.abs(now - mo.avant) > 1e-12 * Math.max(1, Math.abs(now)))) {
+          changees.push(mo.district + ' / ' + mo.indicateur); mo.avant = now;
+          if ((now === null && mo.valeur === null) || (now !== null && mo.valeur !== null && Math.abs(now - mo.valeur) <= 1e-12 * Math.max(1, Math.abs(now)))) delete G.modifs[k];
+        }
+      });
+      var comps = e.composantes, inds = e.indicateurs;
+      if (!G.comp && !G.ind) G.comp = comps[0] ? comps[0].id : '*';
+      var districts = d.districts.slice().sort(function (a, b) { return a.district.localeCompare(b.district, 'fr'); });
+      var cols = function () { return G.ind ? inds.filter(function (i) { return i.id === G.ind; }) : inds.filter(function (i) { return G.comp === '*' || i.composante === G.comp; }); };
+      var valeur = function (di, ii) { var c = di + '\u0001' + ii; return G.modifs[c] ? G.modifs[c].valeur : (c in orig ? orig[c] : null); };
+      var rendre = function () {
+        var cs = cols(), q = Logic.Noms.cle(G.rech || '');
+        var lignes = districts.filter(function (x) {
+          if (q && Logic.Noms.cle(x.district).indexOf(q) < 0 && Logic.Noms.cle(x.region).indexOf(q) < 0) return false;
+          if (G.manq && !cs.some(function (i) { return valeur(x.district, i.id) === null; })) return false;
+          return true;
+        });
+        var nm = nbModifs();
+        var h = '<div class="carte"><h2>Gestion des données : consulter et modifier les valeurs</h2>' +
+          '<p class="small muted">Les valeurs viennent de la feuille <b>Donnees</b> du Google Sheet. Cliquez dans une cellule pour la corriger (virgule décimale acceptée) ; videz-la pour la marquer <b>manquante</b> (jamais imputée). Vous pouvez coller une colonne ou un bloc copié d\'Excel à partir d\'une cellule. ' +
+          'Les cellules modifiées sont surlignées en jaune et ne sont envoyées qu\'avec « Enregistrer ». Chaque modification est tracée (ancienne valeur, nouvelle valeur, motif, date) dans la feuille <b>Historique_valeurs</b>. Pour remplacer toutes les valeurs d\'un indicateur, utilisez plutôt l\'import de l\'onglet « Indicateurs & données ».</p>' +
+          '<div class="actions" style="align-items:flex-end;flex-wrap:wrap">' +
+          '<label class="champ" style="margin:0"><span>Composante</span><select id="gv-comp"><option value="*"' + (G.comp === '*' && !G.ind ? ' selected' : '') + '>Toutes (' + inds.length + ' indicateurs)</option>' +
+          comps.map(function (c) { return '<option value="' + esc(c.id) + '"' + (G.comp === c.id && !G.ind ? ' selected' : '') + '>' + esc(c.nom) + '</option>'; }).join('') + '</select></label>' +
+          '<label class="champ" style="margin:0"><span>ou un seul indicateur</span><select id="gv-ind"><option value="">—</option>' +
+          inds.map(function (i) { return '<option value="' + esc(i.id) + '"' + (G.ind === i.id ? ' selected' : '') + '>' + esc(i.id + ' – ' + i.libelle).slice(0, 90) + '</option>'; }).join('') + '</select></label>' +
+          '<label class="champ" style="margin:0"><span>Rechercher un district ou une région</span><input type="text" id="gv-rech" value="' + esc(G.rech) + '" placeholder="ex. Ambanja"></label>' +
+          '<label class="small" style="margin-bottom:8px"><input type="checkbox" id="gv-manq"' + (G.manq ? ' checked' : '') + '> seulement les districts avec une valeur manquante</label></div>' +
+          '<div id="gv-barre" class="bandeau ' + (nm || changees.length ? 'alerte' : 'info') + ' small" style="margin:10px 0"></div>' +
+          '<div class="actions"><button class="btn primaire" id="gv-enr"' + (nm ? '' : ' disabled') + '>Enregistrer les modifications</button><button class="btn" id="gv-annuler"' + (nm ? '' : ' disabled') + '>Annuler les modifications</button>' +
+          '<button class="btn" id="gv-relire">↻ Relire le Google Sheet</button><button class="btn" id="gv-csv">⬇ Exporter la vue (CSV)</button><button class="btn" id="gv-hist">🕘 Historique des modifications</button></div>' +
+          '<div class="table-wrap" style="max-height:70vh;margin-top:10px"><table class="t" id="gv-table"><thead><tr><th style="position:sticky;left:0;z-index:3;background:#f4f6f9;white-space:nowrap">District</th><th style="width:1%;white-space:nowrap">Région</th>' +
+          cs.map(function (i) { return '<th class="n" title="' + esc(i.libelle + (i.unite ? ' (' + i.unite + ')' : '') + (i.actif ? '' : ' – inactif')) + '" style="min-width:96px">' + esc(i.id) + (i.actif ? '' : ' <span class="muted">(inactif)</span>') + '<div class="small muted" style="font-weight:400;white-space:normal;max-width:150px">' + esc(i.libelle.length > 48 ? i.libelle.slice(0, 46) + '…' : i.libelle) + '</div></th>'; }).join('') +
+          '</tr></thead><tbody>' +
+          lignes.map(function (x, r) {
+            return '<tr><td style="position:sticky;left:0;background:#fff;z-index:1"><b>' + esc(x.district) + '</b></td><td class="small muted" style="white-space:nowrap">' + esc(x.region) + '</td>' +
+              cs.map(function (i, c) {
+                var k = x.district + '\u0001' + i.id, mo = G.modifs[k], v = valeur(x.district, i.id);
+                return '<td style="padding:2px"><input class="gv" type="text" inputmode="decimal" data-r="' + r + '" data-c="' + c + '" data-d="' + esc(x.district) + '" data-i="' + esc(i.id) + '" value="' + esc(ecrireNombre(v)) + '"' +
+                  ' placeholder="manquant" style="width:100%;min-width:88px;text-align:right;' + (mo ? 'background:#fff3b0;' : v === null ? 'background:#fbeaea;' : '') + '"' + (mo ? ' title="Avant : ' + esc(ecrireNombre(mo.avant) || 'vide') + '"' : '') + '></td>';
+              }).join('') + '</tr>';
+          }).join('') +
+          '</tbody><tfoot><tr><td style="position:sticky;left:0;background:#f4f6f9"><b>Manquants</b></td><td class="small muted">' + lignes.length + ' district(s) affiché(s)</td>' +
+          cs.map(function (i) { return '<td class="n" data-manq="' + esc(i.id) + '">' + lignes.filter(function (x) { return valeur(x.district, i.id) === null; }).length + '</td>'; }).join('') + '</tr></tfoot></table></div>' +
+          (cs.length * lignes.length > 4000 ? '<p class="small muted">Grand tableau : choisissez une composante ou un indicateur pour un affichage plus rapide.</p>' : '') +
+          '</div><div id="gv-histo"></div>';
+        m.innerHTML = h;
+        barre(); brancher();
+      };
+      var barre = function () {
+        var nm = nbModifs(), inv = $$('input.gv.invalide', m).length;
+        var b = $('#gv-barre', m); if (!b) return;
+        b.className = 'bandeau ' + (inv ? 'danger' : nm || changees.length ? 'alerte' : 'info') + ' small';
+        b.innerHTML = '<span class="ico">' + (inv ? '⚠️' : nm ? '✎' : 'ℹ️') + '</span><div>' + (nm ? '<b>' + nm + ' modification(s) non enregistrée(s)</b> (elles restent en mémoire si vous changez d\'onglet, mais pas si vous fermez la page).' : 'Aucune modification en cours.') +
+          (changees.length ? '<br><b>' + changees.length + ' de vos modifications portent sur des valeurs changées dans le Google Sheet depuis</b> (' + esc(changees.slice(0, 6).join(' ; ')) + (changees.length > 6 ? '…' : '') + ') : vérifiez-les (la valeur « avant » est celle du Sheet).' : '') +
+          (inv ? '<br><b>' + inv + ' cellule(s) non numérique(s)</b> (en rouge) : corrigez-les avant d\'enregistrer.' : '') + '</div>';
+        $('#gv-enr', m).disabled = !nm || !!inv; $('#gv-annuler', m).disabled = !nm;
+      };
+      var majCellule = function (x) {
+        var k = x.dataset.d + '\u0001' + x.dataset.i, v = lireNombre(x.value), av = k in orig ? orig[k] : null;
+        x.classList.toggle('invalide', v !== v);
+        if (v !== v) { x.style.background = '#f5b5b5'; delete G.modifs[k]; }
+        else if ((v === null && av === null) || (v !== null && av !== null && Math.abs(v - av) <= 1e-12 * Math.max(1, Math.abs(av)))) { delete G.modifs[k]; x.style.background = v === null ? '#fbeaea' : ''; x.removeAttribute('title'); }
+        else { G.modifs[k] = { district: x.dataset.d, indicateur: x.dataset.i, valeur: v, avant: av }; x.style.background = '#fff3b0'; x.title = 'Avant : ' + (ecrireNombre(av) || 'vide'); }
+        var td = $('[data-manq="' + x.dataset.i + '"]', m);
+        if (td) td.textContent = $$('input.gv[data-i="' + x.dataset.i + '"]', m).filter(function (y) { return lireNombre(y.value) === null; }).length;
+        barre();
+      };
+      var brancher = function () {
+        $('#gv-comp', m).onchange = function () { G.comp = this.value; G.ind = ''; rendre(); };
+        $('#gv-ind', m).onchange = function () { G.ind = this.value; rendre(); };
+        var tm; $('#gv-rech', m).oninput = function () { var v = this.value; clearTimeout(tm); tm = setTimeout(function () { G.rech = v; rendre(); var r = $('#gv-rech', m); r.focus(); r.setSelectionRange(v.length, v.length); }, 250); };
+        $('#gv-manq', m).onchange = function () { G.manq = this.checked; rendre(); };
+        $$('input.gv', m).forEach(function (x) {
+          x.addEventListener('input', function () { majCellule(x); });
+          x.addEventListener('keydown', function (ev) {
+            if (ev.key !== 'Enter' && ev.key !== 'ArrowDown' && ev.key !== 'ArrowUp') return;
+            var r = Number(x.dataset.r) + (ev.key === 'ArrowUp' || (ev.key === 'Enter' && ev.shiftKey) ? -1 : 1);
+            var y = $('input.gv[data-r="' + r + '"][data-c="' + x.dataset.c + '"]', m); if (y) { ev.preventDefault(); y.focus(); y.select(); }
+          });
+          x.addEventListener('paste', function (ev) {
+            var t = (ev.clipboardData || window.clipboardData).getData('text');
+            if (!/[\t\n]/.test(t.replace(/\r?\n$/, ''))) return; // une seule valeur : collage normal
+            ev.preventDefault();
+            var r0 = Number(x.dataset.r), c0 = Number(x.dataset.c), n = 0;
+            t.replace(/\r/g, '').replace(/\n$/, '').split('\n').forEach(function (l, dr) {
+              l.split('\t').forEach(function (val, dc) {
+                var y = $('input.gv[data-r="' + (r0 + dr) + '"][data-c="' + (c0 + dc) + '"]', m);
+                if (y) { y.value = val.trim(); majCellule(y); n++; }
+              });
+            });
+            toast(n + ' cellule(s) collée(s) : vérifiez-les puis cliquez sur « Enregistrer ».', 'ok');
+          });
+        });
+        $('#gv-annuler', m).onclick = function () { G.modifs = {}; rendre(); toast('Modifications annulées.', 'ok'); };
+        $('#gv-relire', m).onclick = function () {
+          var go = function () { var b = $('#gv-relire', m); b.disabled = true; A.chargerDonnees('complet').then(function () { vueGestion(m); toast('Données relues dans le Google Sheet.', 'ok'); }).catch(function (x) { toast(x.message, 'erreur'); }); };
+          if (!nbModifs()) return go();
+          A.confirmer('Relire le Google Sheet', '<p>Vos ' + nbModifs() + ' modification(s) non enregistrée(s) sont <b>conservées</b> et seront comparées aux valeurs relues.</p>', 'Relire').then(go);
+        };
+        $('#gv-csv', m).onclick = function () {
+          var cs = cols(), qq = function (v) { v = v === null || v === undefined ? '' : String(v); return /[;"\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+          var txt = ['District;Région;' + cs.map(function (i) { return qq(i.id + ' – ' + i.libelle); }).join(';')].concat($$('#gv-table tbody tr', m).map(function (tr) {
+            var ins = $$('input.gv', tr); return [qq(ins[0] ? ins[0].dataset.d : ''), qq(tr.children[1].textContent)].concat(ins.map(function (y) { return qq(y.value); })).join(';');
+          })).join('\r\n');
+          var a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['\ufeff' + txt], { type: 'text/csv' }));
+          a.download = 'donnees_' + (G.ind || (G.comp === '*' ? 'toutes' : G.comp)).replace(/[^\wÀ-ÿ-]+/g, '_') + '.csv'; document.body.appendChild(a); a.click(); a.remove();
+        };
+        $('#gv-hist', m).onclick = function () {
+          var b = this; adm('historiqueValeurs', { max: 300 }, b).then(function (r) {
+            var lib = {}; inds.forEach(function (i) { lib[i.id] = i.libelle; });
+            $('#gv-histo', m).innerHTML = '<div class="carte"><h2>Historique des modifications (' + r.total + ')</h2><p class="small muted">Les 300 plus récentes, la plus récente en premier. Liste complète : feuille « Historique_valeurs » du Google Sheet. Les imports en masse et les modifications faites directement dans le Sheet n\'y figurent pas (les imports sont notés dans la feuille « Journal »).</p>' +
+              (r.lignes.length ? '<div class="table-wrap" style="max-height:420px"><table class="t"><thead><tr><th>Date</th><th>District</th><th>Indicateur</th><th class="n">Ancienne</th><th class="n">Nouvelle</th><th class="wrap">Motif</th></tr></thead><tbody>' +
+                r.lignes.map(function (l) { return '<tr><td class="small">' + esc(l.horodatage.replace('T', ' ').slice(0, 16)) + '</td><td>' + esc(l.district) + '</td><td title="' + esc(lib[l.indicateur] || '') + '">' + esc(l.indicateur) + '</td><td class="n">' + (l.ancienne === null ? '<span class="muted">vide</span>' : esc(fmt(l.ancienne))) + '</td><td class="n">' + (l.nouvelle === null ? '<span class="muted">vide</span>' : esc(fmt(l.nouvelle))) + '</td><td class="wrap small">' + esc(l.motif) + '</td></tr>'; }).join('') +
+                '</tbody></table></div>' : '<p class="muted">Aucune modification enregistrée depuis cet onglet.</p>') + '</div>';
+            $('#gv-histo', m).scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }).catch(function (x) { toast(x.message, 'erreur'); });
+        };
+        $('#gv-enr', m).onclick = function () {
+          var mods = Object.keys(G.modifs).map(function (k) { return G.modifs[k]; });
+          if (!mods.length) return;
+          var lib = {}; inds.forEach(function (i) { lib[i.id] = i.libelle; });
+          G.fermerModale = A.modale('<h2>Enregistrer ' + mods.length + ' modification(s)</h2><div class="table-wrap" style="max-height:300px"><table class="t"><thead><tr><th>District</th><th>Indicateur</th><th class="n">Avant</th><th class="n">Après</th></tr></thead><tbody>' +
+            mods.map(function (x) { return '<tr><td>' + esc(x.district) + '</td><td title="' + esc(lib[x.indicateur] || '') + '">' + esc(x.indicateur) + '</td><td class="n">' + (x.avant === null ? '<span class="muted">vide</span>' : esc(fmt(x.avant))) + '</td><td class="n"><b>' + (x.valeur === null ? 'vide (manquant)' : esc(fmt(x.valeur))) + '</b></td></tr>'; }).join('') +
+            '</tbody></table></div><label class="champ" style="margin-top:10px"><span>Motif (facultatif, gardé dans l\'historique)</span><input type="text" id="gv-motif" maxlength="300" placeholder="ex. correction après vérification DHIS2 du 29/12"></label>' +
+            '<p class="small muted">Les classements (feuille « Calculs ») sont recalculés après l\'enregistrement.</p><div class="actions" style="justify-content:flex-end"><button class="btn" data-fermer>Annuler</button><button class="btn primaire" id="gv-ok">Enregistrer dans le Google Sheet</button></div>',
+            function (v, fermer) {
+              $('#gv-ok', v).onclick = function () {
+                var motif = $('#gv-motif', v).value, b = this;
+                adm('modifierValeurs', { modifs: mods, motif: motif }, b).then(function (r) {
+                  fermer(); G.modifs = {};
+                  toast(r.nb + ' valeur(s) enregistrée(s) dans le Google Sheet.' + (r.doublons_retires ? ' ' + r.doublons_retires + ' ligne(s) en double retirée(s).' : ''), 'ok');
+                  A.invaliderDonnees(); vueGestion(m);
+                }).catch(function (x) { fermer(); if (x && x.message) toast(x.message, 'erreur'); });
+              };
+            });
+        };
+      };
+      rendre();
+    }).catch(function (x) { m.innerHTML = '<div class="bandeau danger"><span class="ico">⚠️</span><div>' + esc(x.message) + '</div></div>'; });
+  }
+
   // ---------------------------------------------------------------- enregistrement
   A.enregistrerVue('connexion', { titre: 'Connexion', num: '⚙', rendu: vueConnexion, sansConnexion: true });
   A.enregistrerVue('indicateurs', { titre: 'Indicateurs & données', num: 'A', rendu: vueIndicateurs });
+  A.enregistrerVue('gestion', { titre: 'Gestion des données', num: 'A+', rendu: vueGestion });
   A.enregistrerVue('pilotage', { titre: 'Pilotage du vote', num: 'B', rendu: vuePilotage, suivi: function () { if (!document.querySelector('.voile') && !document.activeElement.matches('input,select')) vuePilotage($('#contenu')); } });
   A.enregistrerVue('retenus', { titre: 'Indicateurs retenus', num: 'C', rendu: vueRetenus });
   A.vues.methodes.rendu = vueMethodesAdmin; A.vues.methodes.suivi = null;
   A.vues.poids.rendu = vuePoidsAdmin; A.vues.poids.suivi = null;
-  A.ordreVues = ['connexion', 'indicateurs', 'pilotage', 'vote', 'resultats', 'simulation', 'retenus', 'methodes', 'poids', 'tableau'];
+  A.ordreVues = ['connexion', 'indicateurs', 'gestion', 'pilotage', 'vote', 'resultats', 'simulation', 'retenus', 'methodes', 'poids', 'tableau'];
   A.vues.vote.num = 1; A.vues.resultats.num = 2; A.vues.simulation.num = 3; A.vues.retenus.num = 4; A.vues.methodes.num = 5; A.vues.poids.num = 6; A.vues.tableau.num = 7;
   A.vues.vote.separateur = true; A.vues.retenus.separateur = true;
 })(App);

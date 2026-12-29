@@ -12,7 +12,7 @@ var App = (function () {
     fiche: null, timer: null, sigEtat: '', sigDonnees: '', geo: null
   };
   A.estAdmin = A.mode === 'admin';
-  var VERSION_UI = '1.17.0';
+  var VERSION_UI = '1.21.0';
   A.versionUI = VERSION_UI;
 
   // ------------------------------------------------------------------ utilitaires
@@ -128,7 +128,7 @@ var App = (function () {
   function alerteVersion() {
     var z = document.getElementById('alerte-version');
     // Code.gs minimal requis par cette page (à relever seulement quand le backend change)
-    var BACKEND_MIN = '1.9.3';
+    var BACKEND_MIN = '1.18.0';
     var num = function (v) { return String(v || '0').split('.').map(Number).reduce(function (s, x) { return s * 1000 + (x || 0); }, 0); };
     var ok = !A.estAdmin || Api.estDemo() || (A.versionBackend && num(A.versionBackend) >= num(BACKEND_MIN));
     if (ok) { if (z) z.remove(); return; }
@@ -212,7 +212,7 @@ var App = (function () {
     window.scrollTo(0, 0);
     // versions des feuilles au moment où la vue est affichée : renvoyées avec chaque enregistrement (détection des conflits)
     A.versionsVue = A.etat && A.etat.versions ? JSON.parse(JSON.stringify(A.etat.versions)) : null;
-    A.vues[id].rendu(m);
+    try { A.vues[id].rendu(m); } catch (e) { erreurAffichage(m, e); }
   }
 
   function afficherSansLien() {
@@ -591,10 +591,29 @@ var App = (function () {
   function combinee(id) { return id === 'union' || id === 'intersection'; }
   function combine() { return combinee(A.tb.scenario); }
 
-  function vueTableau(m) {
-    m.innerHTML = '<div class="carte center muted"><span class="spin"></span> Calcul du classement…</div>';
-    Promise.all([chargerDonnees(true), chargerGeo().catch(function () { return null; })]).then(function () { rendreTableau(m); }, function (e) { m.innerHTML = '<div class="bandeau danger"><span class="ico">⚠️</span><div>' + esc(e.message) + '</div></div>'; });
+  // Affiche « Chargement… » pendant la lecture des données, puis la vue. Une erreur d'affichage est montrée (jamais un
+  // « Chargement… » sans fin) ; au-delà de 15 s, un message explique l'attente et propose de réessayer.
+  function erreurAffichage(m, e) {
+    if (window.console) console.error(e);
+    m.innerHTML = '<div class="bandeau danger"><span class="ico">⚠️</span><div><b>Affichage impossible</b> : ' + esc(e && e.message ? e.message : String(e)) +
+      '<br><button class="btn petit" id="err-retry" style="margin-top:6px">↻ Réessayer</button><details style="margin-top:6px"><summary class="small">Détail technique (à copier pour le support)</summary><pre class="small" style="white-space:pre-wrap;user-select:all">' +
+      esc('Page ' + VERSION_UI + ' · Code.gs ' + (A.versionBackend || '?') + ' · vue ' + A.vue + '\n' + (e && e.stack ? e.stack : '')) + '</pre></details></div></div>';
+    var b = $('#err-retry', m); if (b) b.onclick = function () { A.pDonnees = null; aller(A.vue); };
   }
+  function chargerPuis(m, texte, rendu) {
+    var vue = A.vue;
+    m.innerHTML = '<div class="carte center muted"><span class="spin"></span> ' + texte + '<div class="small" id="ch-lent"></div></div>';
+    var t = setTimeout(function () {
+      var z = $('#ch-lent', m); if (!z || A.vue !== vue) return;
+      z.innerHTML = '<p style="margin:10px 0 6px">Le Google Sheet met du temps à répondre. La première lecture après une modification des données ou un redéploiement peut prendre jusqu\'à une minute.</p><button class="btn petit" id="ch-retry">↻ Réessayer</button>';
+      $('#ch-retry', m).onclick = function () { A.pDonnees = null; aller(vue); };
+    }, 15000);
+    Promise.all([chargerDonnees(true), chargerGeo().catch(function () { return null; })]).then(function () {
+      clearTimeout(t); if (A.vue !== vue) return; // l'utilisateur a changé d'onglet entre-temps
+      try { rendu(); } catch (e) { erreurAffichage(m, e); }
+    }, function (e) { clearTimeout(t); if (A.vue !== vue) return; m.innerHTML = '<div class="bandeau danger"><span class="ico">⚠️</span><div>' + esc(e.message) + '</div></div>'; });
+  }
+  function vueTableau(m) { chargerPuis(m, 'Calcul du classement…', function () { rendreTableau(m); }); }
 
   // ---- contribution de chaque indicateur au score composite (en points du score 0-100 ; la somme = score du district)
   var SYS = { e: { cle: 'poids_effectif', nom: 'Orienté effectif', score: 'score_effectif' }, q: { cle: 'poids_equite', nom: 'Orienté équité', score: 'score_equite' } };
@@ -713,7 +732,7 @@ var App = (function () {
     h += '<div class="carte"><div class="actions" style="justify-content:space-between"><div class="segment" id="seg">' +
       SCENARIOS.map(function (s) { return '<button data-s="' + s.id + '" class="' + (A.tb.scenario === s.id ? 'actif' : '') + '">' + s.nom + '</button>'; }).join('') +
       '</div><span class="small muted">Priorité 1 : score ≥ moyenne + ' + fmt(res.stats.k, 2) + ' × écart-type ; Priorité 2 : score ≥ moyenne. Union : P1 si P1 en effectif <b>ou</b> en équité. Noyau robuste : P1 si P1 en effectif <b>et</b> en équité.</span>' +
-      '<button class="btn primaire petit" id="meilleurs">🏆 Meilleur résultat par scénario</button><button class="btn petit' + (A.tb.brut ? ' primaire' : '') + '" id="brut" title="Voir les valeurs telles qu\'elles sont dans les données, sans score ni pondération">📊 Données brutes (sans recalcul)</button><button class="btn petit" id="rapport" title="Rapport rédigé à partir de ce classement : à imprimer en PDF ou à télécharger">📄 Rapport ' + (sim ? 'de la simulation' : 'du classement') + '</button></div><div id="zone-meilleurs"></div></div>';
+      '<button class="btn primaire petit" id="meilleurs">🏆 Meilleur résultat par scénario</button><button class="btn petit' + (A.tb.brut ? ' primaire' : '') + '" id="brut" title="Voir les valeurs telles qu\'elles sont dans les données, sans score ni pondération">📊 Données brutes (sans recalcul)</button><button class="btn petit' + (A.tb.polio ? ' primaire' : '') + '" id="polio" title="Districts du périmètre de la riposte polio 2027 (OMS), union avec les Priorité 1 et effet sur les zéro dose et la vaccination">🛡 Ciblage polio 2027</button><button class="btn petit" id="rapport" title="Rapport rédigé à partir de ce classement : à imprimer en PDF ou à télécharger">📄 Rapport ' + (sim ? 'de la simulation' : 'du classement') + '</button></div><div id="zone-meilleurs"></div></div>';
     h += '<div class="kpis"><div class="kpi"><div class="v" style="color:var(--p1)">' + nb['Priorité 1'] + '</div><div class="l">districts Priorité 1</div></div>' +
       '<div class="kpi"><div class="v" style="color:#b7791f">' + nb['Priorité 2'] + '</div><div class="l">districts Priorité 2</div></div>' +
       '<div class="kpi"><div class="v" style="color:#8a7440">' + nb['Priorité 3'] + '</div><div class="l">districts Priorité 3</div></div>' +
@@ -721,6 +740,7 @@ var App = (function () {
       (cib ? '<div class="kpi" id="kpi-cible"><div class="v">' + fmt(cibP1, 0) + ' <span style="font-size:.6em">(' + fmt(100 * cibP1 / cib.total, 1) + ' %)</span></div><div class="l">enfants cibles 0-11 mois (' + esc(cib.id) + ') dans les districts Priorité 1, sur ' + fmt(cib.total, 0) + (cib.src === 'integre' ? ' <span title="I62 pas encore dans le Google Sheet : valeurs calculées depuis les sources du classeur">*</span>' : '') + '</div></div>' : '') +
       (nb['Données insuffisantes'] ? '<div class="kpi"><div class="v">' + nb['Données insuffisantes'] + '</div><div class="l">sans score</div></div>' : '') + '</div>';
     if (A.tb.brut) h += blocBrut(d, inds, nomsP1, cib);
+    if (A.tb.polio) h += blocPolio(d, res, cib, k);
     if (sim) h += blocRoutine(d, nomsP1, cib);
     h += blocContributions(res, inds, cfg, k);
     var indsOrd = ordreContrib(res, inds, cfg, k);
@@ -787,6 +807,25 @@ var App = (function () {
       $('#brut-n').onchange = function () { var v = Math.round(Number(this.value)); A.tb.brutN = v >= 1 ? v : 20; redessiner(); };
       $('#brut-fermer').onclick = function () { A.tb.brut = false; redessiner(); };
       $('#brut-xlsx').onclick = function () { var a = document.createElement('a'); a.href = URL.createObjectURL(classeurXlsx(blocBrut.feuilles)); a.download = 'donnees_brutes_' + new Date().toISOString().slice(0, 10) + '.xlsx'; document.body.appendChild(a); a.click(); a.remove(); };
+    }
+    $('#polio').onclick = function () { A.tb.polio = !A.tb.polio; redessiner(); if (A.tb.polio && $('#polio-carte') && $('#polio-carte').scrollIntoView) $('#polio-carte').scrollIntoView({ behavior: 'smooth', block: 'start' }); };
+    if ($('#polio-carte')) {
+      $('#polio-fermer').onclick = function () { A.tb.polio = false; redessiner(); };
+      $$('#polio-svg path[data-pd]').forEach(function (p) { p.addEventListener('click', function () { basculerPolio(p.dataset.pd, p.dataset.st); redessiner(); }); });
+      $$('[data-pchk]').forEach(function (c) { c.onchange = function () { basculerPolio(c.dataset.pchk, c.dataset.st); redessiner(); }; });
+      var ajouterMain = function () {
+        var v = $('#polio-aj').value.trim(), noms = A.donnees.districts.map(function (x) { return x.district; });
+        var nom = noms.filter(function (n) { return n === v; })[0] || noms.filter(function (n) { return Logic.Noms.cle(n) === Logic.Noms.cle(v); })[0];
+        if (!nom) return toast('District inconnu : ' + v + '. Choisissez un nom dans la liste.', 'erreur');
+        var dj = $$('[data-pchk]').filter(function (c) { return c.dataset.pchk === nom && c.checked; })[0];
+        if (dj) return toast(nom + ' est déjà retenu (' + ({ deux: 'Priorité 1 et périmètre polio', p1: 'Priorité 1', polio: 'périmètre polio', main: 'déjà ajouté à la main' }[dj.dataset.st] || 'retenu') + ').', 'ok');
+        var man = choixManuels(); if (man.moins[nom]) delete man.moins[nom]; else man.plus[nom] = true;
+        redessiner(); toast(nom + ' ajouté à la main.', 'ok');
+      };
+      $('#polio-aj-go').onclick = ajouterMain;
+      $('#polio-aj').onkeydown = function (ev) { if (ev.key === 'Enter') { ev.preventDefault(); ajouterMain(); } };
+      if ($('#polio-man-raz')) $('#polio-man-raz').onclick = function () { A.tb.polioMan = { plus: {}, moins: {} }; redessiner(); };
+      $('#polio-xlsx').onclick = function () { var a = document.createElement('a'); a.href = URL.createObjectURL(classeurXlsx(blocPolio.feuilles || [])); a.download = 'ciblage_polio_2027_' + new Date().toISOString().slice(0, 10) + '.xlsx'; document.body.appendChild(a); a.click(); a.remove(); };
     }
     $('#rapport').onclick = function () { try { ouvrirRapport(sim); } catch (e) { if (window.console) console.error(e); toast('Rapport impossible : ' + e.message, 'erreur'); } };
     $('#meilleurs').onclick = function () {
@@ -961,9 +1000,7 @@ var App = (function () {
     return inds;
   }
   function vueSimulation(m) {
-    m.innerHTML = '<div class="carte center muted"><span class="spin"></span> Chargement…</div>';
-    Promise.all([chargerDonnees(true), chargerGeo().catch(function () { return null; })]).then(function () { initSim(); rendreSimulation(m); },
-      function (e) { m.innerHTML = '<div class="bandeau danger"><span class="ico">⚠️</span><div>' + esc(e.message) + '</div></div>'; });
+    chargerPuis(m, 'Chargement…', function () { initSim(); rendreSimulation(m); });
   }
   function rendreSimulation(m) {
     var s = A.sim, e = A.etat;
@@ -1115,6 +1152,13 @@ var App = (function () {
       (pZ !== null ? ' Ils regroupent ' + b(fmt(zP1, 0) + ' enfants zéro dose, soit ' + pc(pZ)) + ' des ' + fmt(zdTot, 0) + ' du pays (' + esc(ref) + ').' : ' Aucun indicateur de zéro dose de référence n\'est choisi : la couverture des zéro dose n\'est pas calculée.') +
       (cib ? ' Ils regroupent aussi ' + b(fmt(cP1, 0) + ' enfants cibles 0-11 mois, soit ' + pc(100 * cP1 / cib.total)) + ' de la cible nationale (' + esc(cib.id) + ').' : ''));
     if (P1.length) h += p(b('Districts Priorité 1') + ' (du mieux classé au moins bien classé) : ' + liste(nomsP1) + '.');
+    (function () {
+      var pl = polioRef(d); if (!pl) return;
+      var o = effetPolio(res, pl, ref ? { id: ref, par: zd, total: zdTot, somme: sZd } : null, cib).filter(function (x) { return x.s.id === scen.id; })[0];
+      if (o) h += p('Avec le ' + b('ciblage polio 2027 de l\'OMS') + ' (' + pl.noms.length + ' districts, union avec les Priorité 1' + (o.plus.length || o.moins.length ? ', choix manuels compris : +' + o.plus.length + ' / −' + o.moins.length : '') + '), ce scénario passerait de ' + o.p1.length + ' à ' + b(o.uni.length + ' districts') + ' (' + (o.uni.length >= o.p1.length ? '+' : '') + (o.uni.length - o.p1.length) + ')' +
+        (o.zt ? ', couvrant ' + b(pc(100 * o.z1 / o.zt)) + ' des zéro dose au lieu de ' + pc(100 * o.z0 / o.zt) + ' (' + (o.z1 >= o.z0 ? '+' : '') + fmt(o.z1 - o.z0, 0) + ' enfants)' : '') +
+        (cib ? ' et ' + pc(100 * o.c1 / o.ct) + ' de la cible 0-11 mois au lieu de ' + pc(100 * o.c0 / o.ct) : '') + ' (détail par scénario en section 4).');
+    })();
     if (pZ !== null && P1.length) {
       var minNoms = tri.slice(0, nMin).map(function (x) { return x.district; }), horsMin = nomsP1.filter(function (n) { return minNoms.indexOf(n) < 0; }), manqueMin = minNoms.filter(function (n) { return nomsP1.indexOf(n) < 0; });
       h += p('Pour comparaison, les ' + b(nMin + ' districts') + ' qui ont le plus d\'enfants zéro dose suffiraient à couvrir la même part (' + pc(pZ) + ') : ' + liste(minNoms) + '. L\'écart (' + (P1.length - nMin) + ' district(s)) mesure le prix des autres critères (équité, surveillance, logistique, qualité des données) dans le classement.' +
@@ -1149,7 +1193,6 @@ var App = (function () {
     h += tab(['Mode utilisé', 'Nature', 'Calcul du score', 'Intérêt et limite', 'Indicateurs concernés'], Object.keys(modes).map(function (m) { var x = DESC[m] || [m, '', '']; return [b(x[0]), NAT[m] || '', esc(x[1]), esc(x[2]), esc(parMode[m].map(function (i) { return i.id; }).join(', '))]; }));
     // ---- pourquoi ces modes : justification méthodologique, appuyée sur la distribution des données (aucun motif prêté à l'atelier)
     h += '<h3>Pourquoi ces modes de classement</h3>';
-    h += p('Vocabulaire : le rang percentile, le min-max, le score z et la valeur absolue sont des <b>normalisations continues</b> (chaque district garde un score propre entre 0 et 100) ; les quantiles et les seuils sont des <b>discrétisations</b> (les districts sont regroupés en classes qui reçoivent le même score). Le passage du score composite aux classes Priorité 1, 2 et 3 est lui aussi une discrétisation, commune à tous les modes.');
     var oaR = sim && A.sim.optAffiche, origine;
     try { origine = oaR && oaR.sig === JSON.stringify(contenuSim()) ? 'opt' : (sim && A.sim.methode !== 'indicateur' ? 'unique' : 'indicateur'); } catch (e) { origine = 'indicateur'; }
     h += p(origine === 'opt' ? 'Origine des modes : ils ont été <b>choisis par la recherche automatique</b> pour atteindre l\'objectif de couverture des zéro dose. Ils sont donc retenus pour leur effet sur le résultat, pas pour leur sens ; la justification ci-dessous dit ce que chaque mode implique, à vérifier par l\'atelier.' :
@@ -1207,6 +1250,47 @@ var App = (function () {
       return '<li><b>' + esc(s.nom) + ' (' + l1.length + ')</b> : ' + liste(l1) + '.</li>';
     }).join('') + '</ul>';
     XL.push({ nom: 'Scénarios', lignes: xlScen });
+    if (geoRapport()) {
+      var parL = {}; res.lignes.forEach(function (l) { parL[l.district] = l; });
+      var CLC = { 'Priorité 1': '#c0392b', 'Priorité 2': '#f0a43a', 'Priorité 3': '#f6e7c8' };
+      h += '<h3>Cartes des quatre scénarios</h3>' + grilleCartes(SCENARIOS.map(function (s) {
+        var n1 = res.lignes.filter(function (l) { return l[s.cles[1]] === 'Priorité 1'; }).length;
+        return carteRapport(esc(s.nom) + ' : ' + n1 + ' P1', function (nm) { var l = parL[nm]; return (l && CLC[l[s.cles[1]]]) || '#c9ced6'; }, [['#c0392b', 'Priorité 1'], ['#f0a43a', 'Priorité 2'], ['#f6e7c8', 'Priorité 3'], ['#c9ced6', 'sans score']]);
+      })) + noteCartes(d);
+    }
+    // effet du ciblage polio 2027 (OMS) sur chaque scénario : union des P1 et du périmètre polio
+    var pol = polioRef(d);
+    if (pol) {
+      var EP = effetPolio(res, pol, ref ? { id: ref, par: zd, total: zdTot, somme: sZd } : null, cib);
+      var hautR = d.districts.filter(function (x) { return pol.haut[x.district]; }).map(function (x) { return x.district; });
+      h += '<h3>Effet du ciblage polio 2027 (OMS) sur ces scénarios</h3>';
+      h += p('L\'analyse de risque polio de l\'OMS (« Plan Riposte Polio 2027 Madagascar – Draft 1 », page 16) retient ' + b(pol.nbRegions + ' régions, soit ' + pol.noms.length + ' districts') + ' (le document donne les régions ; la liste des districts en est déduite). ' +
+        (hautR.length ? 'Le plan cite ' + hautR.length + ' districts à haut risque (liste non exhaustive) : ' + liste(hautR) + '. ' : '') +
+        'Le tableau ajoute ces districts aux Priorité 1 de chaque scénario (union : Priorité 1 ' + b('ou') + ' périmètre polio). Le gain en vaccination retenu est le nombre d\'enfants vaccinés en routine en plus si l\'objectif de ' + fmt(rt.pct, 1) + ' % est atteint dans les districts ajoutés (base : ' + EP[0].baseVacc + ').' +
+        (pol.src === 'integre' ? ' Les valeurs viennent de l\'application (I63 pas encore importé dans le Google Sheet).' : ''));
+      var mP = EP[0].plus.concat(EP.reduce(function (a, o) { return a.concat(o.plus); }, [])).filter(function (n, j, t) { return t.indexOf(n) === j; }), mM = EP.reduce(function (a, o) { return a.concat(o.moins); }, []).filter(function (n, j, t) { return t.indexOf(n) === j; });
+      if (mP.length || mM.length) h += p(b('Choix manuels de l\'atelier') + ' (ni calculés par le classement, ni issus de l\'analyse de l\'OMS), appliqués aux quatre scénarios : ' +
+        (mP.length ? 'districts ajoutés à la main (' + mP.length + ') : ' + liste(mP) + '. ' : '') + (mM.length ? 'Districts retirés à la main (' + mM.length + ') : ' + liste(mM) + '.' : ''));
+      h += tab(['Scénario', 'Priorité 1', 'Avec le ciblage polio', 'Districts ajoutés', 'Polio déjà P1', 'Zéro dose couverts : avant → après', 'Cible 0-11 mois : avant → après', 'Vaccinés en routine en plus'], EP.map(function (o) {
+        return [(o.s.id === scen.id ? '<b>' + esc(o.s.nom) + '</b> (retenu)' : esc(o.s.nom)), o.p1.length, '<b>' + o.uni.length + '</b>', '+' + o.ajout.length, o.deja.length,
+          o.zt ? pc(100 * o.z0 / o.zt) + ' → <b>' + pc(100 * o.z1 / o.zt) + '</b> (' + (o.z1 >= o.z0 ? '+' : '') + fmt(o.z1 - o.z0, 0) + ' enfants)' : '–',
+          cib ? pc(100 * o.c0 / o.ct) + ' → <b>' + pc(100 * o.c1 / o.ct) + '</b> (' + (o.c1 >= o.c0 ? '+' : '') + fmt(o.c1 - o.c0, 0) + ')' : '–', o.vacc === null ? '–' : '+' + fmt(o.vacc, 0)];
+      }), 'serre');
+      h += '<ul>' + EP.map(function (o) { return '<li><b>' + esc(o.s.nom) + '</b> : ' + o.deja.length + ' district(s) polio déjà Priorité 1' + (o.deja.length ? ' (' + liste(o.deja) + ')' : '') + ' ; ' + o.ajout.length + ' ajouté(s) : ' + liste(o.ajout) + '.' +
+        (o.plus.length ? ' Dont ajoutés à la main : ' + liste(o.plus) + '.' : '') + (o.moins.length ? ' Retirés à la main : ' + liste(o.moins) + '.' : '') + '</li>'; }).join('') + '</ul>';
+      if (geoRapport()) {
+        var manR = choixManuels(), aMain = EP.some(function (o) { return o.plus.length || o.moins.length; });
+        var CP = { deux: '#6a1b9a', p1: '#c0392b', polio: '#2b7bb9', main: '#2e7d32', retire: '#a8a8a8', autre: '#e3e6ea' };
+        var legP = [[CP.deux, 'P1 et polio'], [CP.p1, 'P1 seul'], [CP.polio, 'ajouté par polio']].concat(aMain ? [[CP.main, 'ajouté à la main'], [CP.retire, 'retiré à la main']] : []).concat([[CP.autre, 'non retenu']]);
+        h += '<h3>Cartes : scénarios unis au ciblage polio 2027</h3>' + grilleCartes(EP.map(function (o) {
+          var e1 = {}; o.p1.forEach(function (n) { e1[n] = true; });
+          var st = function (n) { var de = e1[n] || pol.dans[n]; return de && manR.moins[n] ? 'retire' : e1[n] && pol.dans[n] ? 'deux' : e1[n] ? 'p1' : pol.dans[n] ? 'polio' : manR.plus[n] ? 'main' : 'autre'; };
+          return carteRapport(esc(o.s.nom) + ' ∪ polio : ' + o.uni.length + ' districts', function (nm) { return CP[st(nm)]; }, legP, function (nm) { return !!pol.haut[nm]; });
+        })) + '<p class="rp-note">Contour noir : district à haut risque cité par le plan polio (liste non exhaustive).</p>' + noteCartes(d);
+      }
+      XL.push({ nom: 'Effet polio 2027', lignes: [['Scénario', 'Priorité 1', 'Avec le ciblage polio', 'Districts ajoutés', 'Polio déjà P1', 'Ajoutés à la main', 'Retirés à la main', 'Zéro dose avant', 'Zéro dose après', '% zéro dose avant', '% zéro dose après', 'Cible avant', 'Cible après', '% cible avant', '% cible après', 'Vaccinés en routine en plus', 'Districts ajoutés', 'Districts polio déjà P1', 'Ajoutés à la main (liste)', 'Retirés à la main (liste)']]
+        .concat(EP.map(function (o) { return [o.s.nom, o.p1.length, o.uni.length, o.ajout.length, o.deja.length, o.plus.length, o.moins.length, o.zt ? o.z0 : '', o.zt ? o.z1 : '', o.zt ? 100 * o.z0 / o.zt : '', o.zt ? 100 * o.z1 / o.zt : '', cib ? o.c0 : '', cib ? o.c1 : '', cib ? 100 * o.c0 / o.ct : '', cib ? 100 * o.c1 / o.ct : '', o.vacc === null ? '' : o.vacc, o.ajout.join(', '), o.deja.join(', '), o.plus.join(', '), o.moins.join(', ')]; })) });
+    }
     h += '<h3>Les ' + P1.length + ' districts Priorité 1 (' + esc(scen.court) + '), du mieux classé au moins bien classé</h3>';
     h += tab(['Rang', 'District', 'Région', esc(scen.score)].concat(combinee(scen.id) ? ['Motif'] : []).concat(['Zéro dose', 'Cible 0-11 mois', 'Données manquantes']), P1.map(function (l) {
       return [l[K[2]], esc(l.district), esc(l.region), fmt(l[K[0]], combinee(scen.id) ? 2 : 1)].concat(combinee(scen.id) ? [esc(l.motif || '')] : [])
@@ -1291,7 +1375,7 @@ var App = (function () {
     // 9. Points à trancher
     h += '<h2>' + (nSec + 1) + '. Points à trancher par l\'atelier</h2><ul class="cases">' +
       ['Objectif de couverture des zéro dose et nombre de districts Priorité 1 finançable.', 'Objectif en routine retenu (' + fmt(rt.pct, 1) + ' % dans ce rapport) et base (zéro dose ou cible).',
-        'Poids entre composantes et mode de classement.', 'Valeur de k, ou nombre de districts visé directement.', 'Règle de classement : union (effectif OU équité) ou noyau robuste (effectif ET équité).',
+        'Poids entre composantes et mode de classement.', 'Valeur de k, ou nombre de districts visé directement.', 'Règle de classement : union (effectif OU équité) ou noyau robuste (effectif ET équité).', 'Intégrer ou non le périmètre de la riposte polio 2027 aux districts prioritaires (section 4).',
         'Sens des indicateurs discutés et indicateurs à intégrer au paramétrage officiel.', 'Correction des dénominateurs des districts à zéro dose négatif et des données manquantes.']
         .map(function (x) { return '<li>☐ ' + esc(x) + '</li>'; }).join('') + '</ul>';
     (function () {
@@ -1315,7 +1399,8 @@ var App = (function () {
     h += '<p class="meta">Calcul : moteur de l\'application (même règles que la feuille « Calculs » du Google Sheet). Sources des indicateurs : colonne « source » de chaque indicateur (onglet Indicateurs & données). Référence : Gavi, « Using Data for Subnational Prioritization ».</p>';
     return h;
   }
-  var CSS_RAPPORT = 'body{font-family:Georgia,"Times New Roman",serif;color:#1d2433;line-height:1.5;margin:0}' +
+  var CSS_RAPPORT = '.rp-cartes{width:100%;border-collapse:collapse;margin:6px 0}.rp-cartes td{width:50%;vertical-align:top;border:none!important;padding:4px;text-align:center;background:none!important}.rp-carte{page-break-inside:avoid;break-inside:avoid}.rp-carte svg{width:100%;height:auto;max-height:430px}.rp-carte img{max-width:100%;height:auto}.rp-carte-t{font-weight:bold;font-size:10pt;margin-bottom:2px}.rp-legende{font-size:8pt;line-height:1.6}.rp-pastille{font-size:12pt;line-height:1}.rp-carte svg path{-webkit-print-color-adjust:exact;print-color-adjust:exact}.rp-note{font-size:8.5pt;color:#555}' +
+    'body{font-family:Georgia,"Times New Roman",serif;color:#1d2433;line-height:1.5;margin:0}' +
     '.rp-page{max-width:880px;margin:0 auto;padding:28px 36px 60px;background:#fff}' +
     '.rp-page h1{font-size:1.6rem;margin:0 0 4px;color:#123b6d}.rp-page h2{font-size:1.2rem;color:#123b6d;border-bottom:2px solid #d6e2f0;padding-bottom:3px;margin:26px 0 8px;page-break-after:avoid}' +
     '.rp-page h3{font-size:1rem;margin:16px 0 6px;page-break-after:avoid}.rp-page p{margin:6px 0 8px;text-align:justify}.rp-page .meta{color:#5d6b7e;font-size:.85rem}' +
@@ -1379,6 +1464,78 @@ var App = (function () {
     return zipStocke(fichiers);
   }
   A.classeurXlsx = classeurXlsx;
+  // ---- cartes du rapport : géométrie simplifiée (largeur 300, coordonnées entières) pour garder le rapport léger
+  function geoRapport() {
+    if (!A.geo) return null;
+    if (A.geoR && A.geoR.src === A.geo) return A.geoR;
+    var minx = Infinity, miny = Infinity, maxx = -Infinity, maxy = -Infinity;
+    A.geo.feats.forEach(function (f) { f.rings.forEach(function (p) { p.forEach(function (r) { r.forEach(function (pt) { if (pt[0] < minx) minx = pt[0]; if (pt[0] > maxx) maxx = pt[0]; if (pt[1] < miny) miny = pt[1]; if (pt[1] > maxy) maxy = pt[1]; }); }); }); });
+    var W = 300, s = W / (maxx - minx), H = Math.ceil((maxy - miny) * s);
+    var feats = A.geo.feats.map(function (f) {
+      var d = f.rings.map(function (p) { return p.map(function (r) {
+        var out = [], px = null, py = null;
+        r.forEach(function (pt) { var x = Math.round((pt[0] - minx) * s * 2) / 2, y = Math.round((pt[1] - miny) * s * 2) / 2; if (x !== px || y !== py) { out.push(x + ',' + y); px = x; py = y; } });
+        return out.length > 2 ? 'M' + out.join('L') + 'Z' : '';
+      }).join(''); }).join('');
+      return { nom: f.nom, d: d };
+    });
+    A.geoR = { src: A.geo, W: W, H: H, feats: feats };
+    return A.geoR;
+  }
+  // une carte SVG : couleur(nom) → couleur de remplissage ; contour(nom) → vrai pour un contour épais
+  function carteRapport(titre, couleur, legende, contour) {
+    var g = geoRapport(); if (!g) return '';
+    return '<div class="rp-carte"><div class="rp-carte-t">' + titre + '</div><svg xmlns="http://www.w3.org/2000/svg" width="' + g.W + '" height="' + g.H + '" viewBox="0 0 ' + g.W + ' ' + g.H + '">' +
+      '<rect width="' + g.W + '" height="' + g.H + '" fill="#ffffff"/>' +
+      g.feats.map(function (f) { return '<path d="' + f.d + '" fill="' + couleur(f.nom) + '" stroke="' + (contour && contour(f.nom) ? '#111111' : '#ffffff') + '" stroke-width="' + (contour && contour(f.nom) ? 1.2 : 0.4) + '"/>'; }).join('') +
+      '</svg><div class="rp-legende">' + legende.map(function (x) { return '<span class="rp-pastille" style="color:' + x[0] + '">■</span> ' + x[1]; }).join(' &nbsp; ') + '</div></div>';
+  }
+  function grilleCartes(cartes) {
+    var h = '<table class="rp-cartes"><tbody>';
+    for (var j = 0; j < cartes.length; j += 2) h += '<tr><td>' + cartes[j] + '</td><td>' + (cartes[j + 1] || '') + '</td></tr>';
+    return h + '</tbody></table>';
+  }
+  function noteCartes(d) {
+    var g = geoRapport(); if (!g) return '';
+    var dans = {}; g.feats.forEach(function (f) { dans[f.nom] = true; });
+    var sans = d.districts.filter(function (x) { return !dans[x.district]; }).map(function (x) { return x.district; });
+    return '<p class="rp-note">' + (sans.length ? 'Non représenté(s) faute de limite géographique : ' + esc(sans.join(', ')) + ' (compté(s) dans les chiffres). ' : '') + 'Limites : ' + esc(A.geo.source || '') + ' ; approximation des districts sanitaires.</p>';
+  }
+  // carte → image PNG (pour l'export Word, qui n'affiche pas le SVG)
+  function svgEnPng(svg, echelle) {
+    return new Promise(function (ok, ko) {
+      var w = Number(svg.getAttribute('width')), hh = Number(svg.getAttribute('height')), k = echelle || 2;
+      var url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(svg)], { type: 'image/svg+xml' }));
+      var im = new Image();
+      im.onload = function () { try { var c = document.createElement('canvas'); c.width = w * k; c.height = hh * k; var x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(im, 0, 0, c.width, c.height); URL.revokeObjectURL(url); ok({ b64: c.toDataURL('image/png').split(',')[1], w: w, h: hh }); } catch (e) { ko(e); } };
+      im.onerror = function () { ko(new Error('carte non convertie en image')); };
+      im.src = url;
+    });
+  }
+  // document Word avec images : MHTML (multipart/related), que Word ouvre comme un .doc
+  function qpUtf8(t) { // quoted-printable (encodage utilisé par Word pour ses propres fichiers .mht)
+    var b = new TextEncoder().encode(t.replace(/\r?\n/g, '\n')), out = [], ligne = '';
+    for (var j = 0; j < b.length; j++) {
+      var c = b[j], tok;
+      if (c === 10) { out.push(ligne); ligne = ''; continue; }
+      tok = (c >= 33 && c <= 126 && c !== 61) || c === 32 ? String.fromCharCode(c) : '=' + (c < 16 ? '0' : '') + c.toString(16).toUpperCase();
+      if (ligne.length + tok.length > 73) { out.push(ligne + '='); ligne = ''; }
+      ligne += tok;
+    }
+    out.push(ligne);
+    return out.map(function (l) { return / $/.test(l) ? l.slice(0, -1) + '=20' : l; }).join('\r\n');
+  }
+  function b64Utf8(t) { var b = new TextEncoder().encode(t), s = ''; for (var j = 0; j < b.length; j += 0x8000) s += String.fromCharCode.apply(null, b.subarray(j, j + 0x8000)); return btoa(s).replace(/.{76}/g, '$&\r\n'); }
+  function docWordAvecCartes(page, enTete) {
+    var copie = page.cloneNode(true), svgs = $$('svg', page), cibles = $$('svg', copie);
+    return Promise.all(svgs.map(function (s) { return svgEnPng(s, 2); })).then(function (imgs) {
+      imgs.forEach(function (im, j) { var i = document.createElement('img'); i.setAttribute('src', 'file:///C:/rapport_fichiers/carte' + (j + 1) + '.png'); i.setAttribute('width', im.w); i.setAttribute('height', im.h); cibles[j].parentNode.replaceChild(i, cibles[j]); });
+      var html = enTete + copie.innerHTML + '</div></body></html>', B = '----=_ParPriorisationPEV';
+      var m = 'MIME-Version: 1.0\r\nContent-Type: multipart/related; boundary="' + B + '"; type="text/html"\r\n\r\n--' + B + '\r\nContent-Type: text/html; charset="utf-8"\r\nContent-Transfer-Encoding: quoted-printable\r\nContent-Location: file:///C:/rapport.htm\r\n\r\n' + qpUtf8(html) + '\r\n';
+      imgs.forEach(function (im, j) { m += '--' + B + '\r\nContent-Type: image/png\r\nContent-Transfer-Encoding: base64\r\nContent-Location: file:///C:/rapport_fichiers/carte' + (j + 1) + '.png\r\n\r\n' + im.b64.replace(/.{76}/g, '$&\r\n') + '\r\n'; });
+      return m + '--' + B + '--\r\n';
+    });
+  }
   function ouvrirRapport(sim) {
     var corps = rapportHTML(sim);
     var ov = $('#rapport-ov'); if (ov) ov.remove();
@@ -1400,11 +1557,133 @@ var App = (function () {
       var doc = '<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" xmlns="http://www.w3.org/TR/REC-html40"><head><meta charset="utf-8"><meta name="ProgId" content="Word.Document">' +
         '<title>Rapport de priorisation des districts</title><!--[if gte mso 9]><xml><w:WordDocument><w:View>Print</w:View><w:Zoom>100</w:Zoom></w:WordDocument></xml><![endif]-->' +
         '<style>@page{size:21cm 29.7cm;margin:1.8cm 1.6cm}' + CSS_RAPPORT + '</style></head><body><div class="rp-page">' + corps + '</div></body></html>';
-      telecharger(new Blob(['\ufeff' + doc], { type: 'application/msword' }), nomF + '.doc');
+      var page = $('#rp-page', ov);
+      if (!$$('svg', page).length) return telecharger(new Blob(['\ufeff' + doc], { type: 'application/msword' }), nomF + '.doc');
+      var b = this; b.disabled = true;
+      docWordAvecCartes(page, doc.slice(0, doc.indexOf('<div class="rp-page">') + '<div class="rp-page">'.length)).then(function (mht) {
+        b.disabled = false; telecharger(new Blob([mht], { type: 'application/msword' }), nomF + '.doc');
+      }, function (e) { b.disabled = false; toast('Cartes non intégrées au Word (' + e.message + ') : document sans cartes.', 'erreur'); telecharger(new Blob(['\ufeff' + doc], { type: 'application/msword' }), nomF + '.doc'); });
     };
     $('#rp-excel').onclick = function () { telecharger(classeurXlsx(feuilles), nomF + '.xlsx'); };
   }
   // ---- données brutes : valeurs telles qu'elles sont dans les données, sans score, sans pondération, sans composite
+  // ---- périmètre de la riposte polio 2027 (OMS) : I63 (dans le périmètre) et I64 (haut risque cité), pris dans le Google Sheet
+  //      s'ils y sont, sinon valeurs intégrées (data/polio.js, extraites du classeur par tools/extraire_polio.py)
+  function polioRef(d) {
+    d = d || A.donnees; if (!d || !d.districts) return null;
+    var w = window.PEV_POLIO || null, info = {};
+    if (w) w.districts.forEach(function (x) { info[x.district] = x; });
+    var dans = {}, haut = {}, n = 0, nh = 0, src = 'sheet';
+    (d.valeurs || []).forEach(function (v) {
+      if (typeof v[2] !== 'number') return;
+      if (v[1] === 'I63') { n++; if (v[2] > 0) dans[v[0]] = true; }
+      if (v[1] === 'I64') { nh++; if (v[2] > 0) haut[v[0]] = true; }
+    });
+    if (!n) { if (!w) return null; src = 'integre'; w.districts.forEach(function (x) { if (x.scope) dans[x.district] = true; }); }
+    if (!nh && w) w.districts.forEach(function (x) { if (x.haut_risque) haut[x.district] = true; });
+    var noms = d.districts.filter(function (x) { return dans[x.district]; }).map(function (x) { return x.district; });
+    var regs = {}; noms.forEach(function (nm) { var r = (d.districts.filter(function (x) { return x.district === nm; })[0] || {}).region; if (r) regs[r] = true; });
+    return { src: src, noms: noms, dans: dans, haut: haut, info: info, nbRegions: Object.keys(regs).length, pop059: w ? w.population_cible_0_59 : null };
+  }
+  // zéro dose de référence par district (valeurs négatives comptées 0, comme le rapport et la recherche automatique)
+  function zdRef(d) {
+    var ref = A.tb.refZD, par = {}, tot = 0;
+    if (!ref) return null;
+    d.valeurs.forEach(function (v) { if (v[1] === ref && typeof v[2] === 'number' && isFinite(v[2])) par[v[0]] = Math.max(0, v[2]); });
+    d.districts.forEach(function (x) { tot += par[x.district] || 0; });
+    return { id: ref, par: par, total: tot, somme: function (noms) { var t = 0; noms.forEach(function (nm) { t += par[nm] || 0; }); return t; } };
+  }
+  // choix manuels de districts dans la carte « Ciblage polio » : ajoutés (plus) ou retirés (moins), quel que soit leur score
+  function choixManuels() { return A.tb.polioMan || (A.tb.polioMan = { plus: {}, moins: {} }); }
+  // effet de l'union « P1 du scénario ∪ périmètre polio », corrigée des choix manuels, pour les quatre scénarios
+  function effetPolio(res, pol, zr, cib) {
+    var rt = routineParams(), f = rt.pct / 100, useC = rt.base === 'cible' && cib, man = choixManuels();
+    var tri = function (l) { return l.sort(function (a, b) { return a.localeCompare(b, 'fr'); }); };
+    return SCENARIOS.map(function (s) {
+      var p1 = res.lignes.filter(function (l) { return l[s.cles[1]] === 'Priorité 1'; }).sort(function (x, y) { return x[s.cles[2]] - y[s.cles[2]]; }).map(function (l) { return l.district; });
+      var estP1 = {}; p1.forEach(function (n) { estP1[n] = true; });
+      var deja = pol.noms.filter(function (n) { return estP1[n]; });
+      var plus = tri(Object.keys(man.plus).filter(function (n) { return !estP1[n] && !pol.dans[n]; }));
+      var moins = tri(Object.keys(man.moins).filter(function (n) { return estP1[n] || pol.dans[n]; }));
+      var uni = p1.concat(pol.noms.filter(function (n) { return !estP1[n]; })).concat(plus).filter(function (n) { return !man.moins[n]; });
+      var ajout = uni.filter(function (n) { return !estP1[n]; });
+      var o = { s: s, p1: p1, ajout: ajout, deja: deja, uni: uni, plus: plus, moins: moins, retiresP1: p1.filter(function (n) { return man.moins[n]; }) };
+      if (zr) { o.z0 = zr.somme(p1); o.z1 = zr.somme(uni); o.zt = zr.total; }
+      if (cib) { o.c0 = cib.somme(p1); o.c1 = cib.somme(uni); o.ct = cib.total; }
+      var base = useC ? cib.somme(ajout) : zr ? zr.somme(ajout) : null;
+      o.vacc = base === null ? null : base * f; o.baseVacc = useC ? 'enfants cibles 0-11 mois' : 'enfants zéro dose'; o.pct = rt.pct;
+      return o;
+    });
+  }
+  function blocPolio(d, res, cib, k) {
+    var pol = polioRef(d);
+    var h = '<div class="carte" id="polio-carte"><div class="actions" style="justify-content:space-between"><h3 style="margin:0">🛡 Ciblage polio 2027 (OMS) et union avec ' + (A.vue === 'simulation' ? 'la simulation' : 'le classement') + '</h3><span><button class="btn petit" id="polio-xlsx">⬇ Excel</button> <button class="btn petit" id="polio-fermer">Fermer</button></span></div>';
+    if (!pol) return h + '<p class="muted">Données du périmètre polio 2027 introuvables (ni I63 dans le Google Sheet, ni data/polio.js).</p></div>';
+    var zr = zdRef(d), E = effetPolio(res, pol, zr, cib), cur = E.filter(function (o) { return o.s.cles[1] === k[1]; })[0] || E[2];
+    var man = choixManuels(), nbMan = cur.plus.length + cur.moins.length;
+    var hautL = d.districts.filter(function (x) { return pol.haut[x.district]; }).map(function (x) { return x.district; });
+    var pc2 = function (a, t) { return t ? ' (' + pc(100 * a / t) + ')' : ''; };
+    h += '<div class="bandeau info small"><span class="ico">ℹ️</span><div><b>' + pol.noms.length + ' districts</b> dans le périmètre de la riposte polio 2027 (' + pol.nbRegions + ' régions retenues par l\'analyse de risque de l\'OMS, « Plan Riposte Polio 2027 – Draft 1 », page 16). ' +
+      'Le document donne les <b>régions</b>, pas les districts : la liste comprend tous les districts de ces régions. ' + (hautL.length ? 'Districts à <b>haut risque</b> cités par le plan (liste non exhaustive) : ' + esc(hautL.join(', ')) + '. ' : '') +
+      (pol.src === 'integre' ? '<br><b>I63 n\'est pas encore dans le Google Sheet</b> : valeurs intégrées à l\'application. Importez livraisons/indicateurs_riposte_polio_2027.json (onglet « Indicateurs & données ») pour les y mettre.' : 'Source : indicateur I63 du Google Sheet.') + '</div></div>';
+    // choix manuels
+    var tousN = d.districts.map(function (x) { return x.district; }).sort(function (a, b) { return a.localeCompare(b, 'fr'); });
+    var dansSel = {}; cur.uni.forEach(function (n) { dansSel[n] = true; });
+    h += '<div class="carte" style="margin:8px 0;padding:10px 12px;background:#f4faf4;border:1px solid #cfe5cf"><div class="actions" style="align-items:flex-end;flex-wrap:wrap">' +
+      '<label class="champ" style="margin:0"><span><b>Choisir des districts à la main</b> (ajouter un district non retenu)</span><input type="text" id="polio-aj" list="polio-liste" placeholder="Nom du district" style="min-width:260px"></label>' +
+      '<datalist id="polio-liste">' + tousN.filter(function (n) { return !dansSel[n]; }).map(function (n) { return '<option value="' + esc(n) + '">'; }).join('') + '</datalist>' +
+      '<button class="btn petit" id="polio-aj-go">+ Ajouter</button>' + (nbMan ? '<button class="btn petit" id="polio-man-raz">Annuler les choix manuels (' + nbMan + ')</button>' : '') + '</div>' +
+      '<p class="small muted" style="margin:6px 0 0">Vous pouvez aussi cliquer sur un district de la carte, ou sur la case « Retenu » de la liste : un district retenu est retiré, un district non retenu est ajouté. Les choix manuels s\'ajoutent au calcul sans le modifier ; ils restent marqués « à la main » à l\'écran, dans l\'Excel et dans le rapport.</p>' +
+      (nbMan ? '<p class="small" style="margin:6px 0 0">' + (cur.plus.length ? '<b style="color:#2e7d32">Ajoutés à la main (' + cur.plus.length + ')</b> : ' + esc(cur.plus.join(', ')) + '. ' : '') + (cur.moins.length ? '<b style="color:#616161">Retirés à la main (' + cur.moins.length + ')</b> : ' + esc(cur.moins.join(', ')) + '.' : '') + '</p>' : '') + '</div>';
+    h += '<div class="kpis"><div class="kpi"><div class="v">' + cur.p1.length + ' → ' + cur.uni.length + '</div><div class="l">districts prioritaires (' + esc(cur.s.court) + ' ∪ polio' + (nbMan ? ' ± choix manuels' : '') + '), <b>' + (cur.uni.length - cur.p1.length >= 0 ? '+' : '') + (cur.uni.length - cur.p1.length) + '</b> ; ' + cur.deja.length + ' district(s) polio déjà Priorité 1' + (nbMan ? ' ; à la main : +' + cur.plus.length + ' / −' + cur.moins.length : '') + '</div></div>' +
+      (zr ? '<div class="kpi"><div class="v">' + pc(100 * cur.z0 / (cur.zt || 1)) + ' → ' + pc(100 * cur.z1 / (cur.zt || 1)) + '</div><div class="l">des enfants zéro dose couverts, <b>' + (cur.z1 >= cur.z0 ? '+' : '') + fmt(cur.z1 - cur.z0, 0) + '</b> enfants (' + esc(zr.id) + ')</div></div>' : '') +
+      (cib ? '<div class="kpi"><div class="v">' + pc(100 * cur.c0 / cur.ct) + ' → ' + pc(100 * cur.c1 / cur.ct) + '</div><div class="l">de la cible 0-11 mois couverte, <b>' + (cur.c1 >= cur.c0 ? '+' : '') + fmt(cur.c1 - cur.c0, 0) + '</b> enfants (' + esc(cib.id) + ')</div></div>' : '') +
+      (cur.vacc !== null ? '<div class="kpi"><div class="v">+' + fmt(cur.vacc, 0) + '</div><div class="l">enfants vaccinés en routine en plus si l\'objectif de ' + fmt(cur.pct, 1) + ' % est atteint dans les districts ajoutés (base : ' + cur.baseVacc + ')</div></div>' : '') + '</div>';
+    var sg = function (a, b) { var x = a - b; return (x >= 0 ? '+' : '') + fmt(x, 0); };
+    h += '<div class="table-wrap"><table class="t" id="polio-tab"><thead><tr><th>Scénario</th><th class="n">Priorité 1</th><th class="n">Après union polio</th><th class="n">Districts ajoutés</th><th class="n">Polio déjà P1</th>' + (nbMan ? '<th class="n">À la main (+ / −)</th>' : '') +
+      (zr ? '<th class="n">Zéro dose : avant</th><th class="n">après</th><th class="n">gain</th>' : '') + (cib ? '<th class="n">Cible 0-11 mois : avant</th><th class="n">après</th><th class="n">gain</th>' : '') + '<th class="n">Vaccinés en routine en plus</th></tr></thead><tbody>' +
+      E.map(function (o) {
+        var b1 = o === cur ? '<b>' : '', b2 = o === cur ? '</b>' : '';
+        return '<tr><td>' + b1 + esc(o.s.nom) + b2 + '</td><td class="n">' + o.p1.length + '</td><td class="n">' + b1 + o.uni.length + b2 + '</td><td class="n">+' + o.ajout.length + '</td><td class="n">' + o.deja.length + '</td>' + (nbMan ? '<td class="n">+' + o.plus.length + ' / −' + o.moins.length + '</td>' : '') +
+          (zr ? '<td class="n">' + fmt(o.z0, 0) + pc2(o.z0, o.zt) + '</td><td class="n">' + fmt(o.z1, 0) + pc2(o.z1, o.zt) + '</td><td class="n">' + sg(o.z1, o.z0) + '</td>' : '') +
+          (cib ? '<td class="n">' + fmt(o.c0, 0) + pc2(o.c0, o.ct) + '</td><td class="n">' + fmt(o.c1, 0) + pc2(o.c1, o.ct) + '</td><td class="n">' + sg(o.c1, o.c0) + '</td>' : '') +
+          '<td class="n">' + (o.vacc === null ? '–' : '+' + fmt(o.vacc, 0)) + '</td></tr>';
+      }).join('') + '</tbody></table></div>' +
+      '<p class="small muted">Union : un district est retenu s\'il est Priorité 1 dans le scénario <b>ou</b> dans le périmètre polio' + (nbMan ? ', puis les choix manuels sont appliqués (les mêmes pour les quatre scénarios)' : '') + '. Zéro dose : ' + (zr ? esc(zr.id) + ', valeurs négatives comptées 0' : 'aucun indicateur de référence choisi') + '. ' +
+      '<b>Gain en vaccination</b> retenu : enfants vaccinés en routine en plus = objectif en routine (' + fmt(cur.pct, 1) + ' %, réglable dans la carte « Objectif en routine ») × ' + cur.baseVacc + ' des districts ajoutés. ' +
+      'La population 0-59 mois des campagnes polio' + (pol.pop059 ? ' (' + fmt(pol.pop059, 0) + ' enfants selon le document)' : '') + ' n\'est pas utilisée : elle concerne les campagnes de riposte, pas la vaccination de routine.</p>';
+    // carte et liste : P1 et polio / P1 seul / ajouté par polio / ajouté à la main / retiré à la main / autre
+    var estP1 = {}; cur.p1.forEach(function (n) { estP1[n] = true; });
+    var stat = function (n) { var de = estP1[n] || pol.dans[n]; return de && man.moins[n] ? 'retire' : estP1[n] && pol.dans[n] ? 'deux' : estP1[n] ? 'p1' : pol.dans[n] ? 'polio' : man.plus[n] ? 'main' : 'autre'; };
+    var COUL = { deux: '#6a1b9a', p1: '#c0392b', polio: '#2b7bb9', main: '#2e7d32', retire: '#a8a8a8', autre: '#e3e6ea' };
+    var LIB = { deux: 'Priorité 1 et périmètre polio', p1: 'Priorité 1 seulement', polio: 'Ajouté par le ciblage polio', main: 'Ajouté à la main', retire: 'Retiré à la main', autre: 'Ni l\'un ni l\'autre' };
+    var ORDRE = ['deux', 'p1', 'polio', 'main', 'retire', 'autre'];
+    var cpt = {}; ORDRE.forEach(function (s) { cpt[s] = 0; }); d.districts.forEach(function (x) { cpt[stat(x.district)]++; });
+    h += '<div class="grille g2" style="align-items:start">';
+    if (A.geo) h += '<div><svg viewBox="0 0 ' + A.geo.W + ' ' + A.geo.H.toFixed(0) + '" style="width:100%;max-height:560px;cursor:pointer" id="polio-svg">' + A.geo.feats.map(function (f) { var st = stat(f.nom); return '<path data-pd="' + esc(f.nom) + '" data-st="' + st + '" d="' + f.d + '" style="fill:' + COUL[st] + ';stroke:#fff;stroke-width:.6' + (pol.haut[f.nom] ? ';stroke:#111;stroke-width:1.6' : '') + '"><title>' + esc(f.nom + ' : ' + LIB[st] + (pol.haut[f.nom] ? ' (haut risque cité)' : '') + ' – cliquer pour ' + (st === 'autre' || st === 'retire' ? 'ajouter' : 'retirer')) + '</title></path>'; }).join('') + '</svg>' +
+      '<div class="small" id="polio-legende">' + ORDRE.filter(function (s) { return cpt[s] || ['deux', 'p1', 'polio', 'autre'].indexOf(s) >= 0; }).map(function (s) { return '<span style="display:inline-block;width:12px;height:12px;background:' + COUL[s] + ';margin:0 4px 0 10px;vertical-align:middle"></span>' + LIB[s] + ' (<span data-cpt="' + s + '">' + cpt[s] + '</span>)'; }).join('') + '<span style="display:inline-block;width:12px;height:12px;border:2px solid #111;margin:0 4px 0 10px;vertical-align:middle"></span>haut risque cité</div></div>';
+    else h += '<p class="muted">Carte indisponible.</p>';
+    var lignes = d.districts.filter(function (x) { return stat(x.district) !== 'autre'; }).map(function (x) {
+      var inf = pol.info[x.district] || {};
+      return { d: x.district, r: x.region, st: stat(x.district), rang: inf.rang_region, classe: inf.classe_region, haut: !!pol.haut[x.district], z: zr ? (zr.par[x.district] || 0) : null, c: cib ? cib.somme([x.district]) : null };
+    }).sort(function (a, b) { var o = { main: 0, retire: 1, polio: 2, deux: 3, p1: 4 }; return o[a.st] - o[b.st] || (b.z || 0) - (a.z || 0); });
+    h += '<div class="table-wrap" style="max-height:560px"><table class="t serre" id="polio-liste-tab"><thead><tr><th>Retenu</th><th>District</th><th>Région</th><th>Statut</th><th class="n" title="Rang de risque polio de la région (/23, carte OMS)">Rang région</th><th>Haut risque</th>' + (zr ? '<th class="n">Zéro dose</th>' : '') + (cib ? '<th class="n">Cible</th>' : '') + '</tr></thead><tbody>' +
+      lignes.map(function (l) { return '<tr' + (l.st === 'retire' ? ' style="opacity:.6;text-decoration:line-through"' : '') + '><td class="center"><input type="checkbox" data-pchk="' + esc(l.d) + '" data-st="' + l.st + '"' + (l.st === 'retire' ? '' : ' checked') + '></td><td><b>' + esc(l.d) + '</b></td><td class="small">' + esc(l.r) + '</td><td><span style="display:inline-block;width:10px;height:10px;background:' + COUL[l.st] + ';margin-right:4px"></span>' + LIB[l.st] + '</td><td class="n">' + (l.rang || '') + '</td><td>' + (l.haut ? 'oui' : '') + '</td>' + (zr ? '<td class="n">' + fmt(l.z, 0) + '</td>' : '') + (cib ? '<td class="n">' + fmt(l.c, 0) + '</td>' : '') + '</tr>'; }).join('') + '</tbody></table></div></div>';
+    blocPolio.feuilles = [
+      { nom: 'Effet polio par scénario', lignes: [['Scénario', 'Priorité 1', 'Après union polio', 'Districts ajoutés', 'Polio déjà P1', 'Ajoutés à la main', 'Retirés à la main', 'Zéro dose avant', 'Zéro dose après', 'Gain zéro dose', 'Cible avant', 'Cible après', 'Gain cible', 'Vaccinés en routine en plus', 'Districts ajoutés (liste)', 'Ajoutés à la main (liste)', 'Retirés à la main (liste)']]
+        .concat(E.map(function (o) { return [o.s.nom, o.p1.length, o.uni.length, o.ajout.length, o.deja.length, o.plus.length, o.moins.length, zr ? o.z0 : '', zr ? o.z1 : '', zr ? o.z1 - o.z0 : '', cib ? o.c0 : '', cib ? o.c1 : '', cib ? o.c1 - o.c0 : '', o.vacc === null ? '' : o.vacc, o.ajout.join(', '), o.plus.join(', '), o.moins.join(', ')]; })) },
+      { nom: 'Districts (' + cur.s.court + ')', lignes: [['District', 'Région', 'Statut', 'Retenu', 'Rang de risque de la région (/23)', 'Classe de score de la région', 'Haut risque cité', 'Zéro dose', 'Cible 0-11 mois']]
+        .concat(lignes.map(function (l) { return [l.d, l.r, LIB[l.st], l.st === 'retire' ? 'non' : 'oui', l.rang || '', l.classe || '', l.haut ? 'oui' : '', l.z === null ? '' : l.z, l.c === null ? '' : l.c]; })) }];
+    return h + '</div>';
+  }
+  // bascule d'un district par l'utilisateur (carte ou case « Retenu ») selon son statut affiché
+  function basculerPolio(nom, st) {
+    var man = choixManuels();
+    if (st === 'main') delete man.plus[nom];
+    else if (st === 'retire') delete man.moins[nom];
+    else if (st === 'autre') man.plus[nom] = true;
+    else man.moins[nom] = true;
+  }
   function blocBrut(d, inds, nomsP1, cib) {
     var val = {}; d.valeurs.forEach(function (v) { (val[v[1]] = val[v[1]] || {})[v[0]] = v[2]; });
     var num = function (id, dn) { var x = (val[id] || {})[dn]; return typeof x === 'number' && isFinite(x) ? x : null; };
