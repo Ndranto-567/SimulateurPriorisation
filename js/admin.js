@@ -82,7 +82,7 @@
         '<ol class="small"><li>Cliquez sur « Télécharger config.js » (il contient l\'URL de la connexion actuelle).</li><li>Sur GitHub, déposez-le à la racine du site (à côté de <code>index.html</code>), en remplaçant l\'ancien.</li><li>Attendez 1 à 2 minutes la mise à jour de GitHub Pages. Les participants ouvrent ensuite simplement la page.</li></ol>' +
         '<div class="bandeau ' + (ok_ ? 'ok' : 'alerte') + ' small"><span class="ico">' + (ok_ ? '✅' : 'ℹ️') + '</span><div>' + (ok_ ? 'Le config.js de ce site contient déjà cette adresse.' : urlC ? 'Le config.js de ce site contient une <b>autre</b> adresse : ' + esc(urlC) + '.' : 'Le config.js de ce site ne contient pas encore d\'adresse.') + '</div></div>' +
         '<div class="actions"><button class="btn primaire" id="dl-config"' + (url === 'demo' ? ' disabled' : '') + '>⬇ Télécharger config.js</button></div>' +
-        '<p class="small muted">Le code QR ci-dessus reste le moyen le plus simple pour les téléphones et tablettes ; une fois config.js en place, il devient plus court. Un lien avec « ?api=… » reste prioritaire sur config.js. L\'URL de la Web App ne change pas quand vous redéployez une « Nouvelle version » : config.js n\'est à refaire que si vous créez un nouveau déploiement.</p></div>';
+        '<p class="small muted">Le code QR ci-dessus reste le moyen le plus simple pour les téléphones et tablettes. Le lien et le QR contiennent toujours l\'adresse du Google Sheet : ils fonctionnent même si config.js n\'est pas publié sur le site. Un lien avec « ?api=… » reste prioritaire sur config.js. L\'URL de la Web App ne change pas quand vous redéployez une « Nouvelle version » : config.js n\'est à refaire que si vous créez un nouveau déploiement.</p></div>';
     }
     m.innerHTML = h;
     $('#tester').onclick = function () {
@@ -141,7 +141,8 @@
         var z = $('#lien-zone');
         if (Api.estDemo()) { z.innerHTML = '<div class="bandeau info small"><span class="ico">ℹ️</span><div>En mode démonstration, ouvrez <a href="index.html" target="_blank">index.html</a> dans un autre onglet de ce navigateur pour voter.</div></div>'; return; }
         if (!/^https:\/\//.test(p)) { z.innerHTML = '<p class="small muted">Saisissez l\'adresse https de la page participants pour générer le lien et le code QR.</p>'; return; }
-        var court = Api.urlConfig() && Api.urlConfig() === Api.url();
+        // lien toujours complet (adresse du Google Sheet incluse) : le config.js de cet ordinateur n'est pas forcément publié sur le site
+        var court = false;
         var codeQ = A.etat && A.etat.config.code_atelier_actif && Api.code() ? 'code=' + encodeURIComponent(Api.code()) : '';
         var lien = court ? p + (codeQ ? (p.indexOf('?') >= 0 ? '&' : '?') + codeQ : '') :
           p + (p.indexOf('?') >= 0 ? '&' : '?') + 'api=' + encodeURIComponent(Api.url()) + (codeQ ? '&' + codeQ : '');

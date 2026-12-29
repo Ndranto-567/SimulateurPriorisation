@@ -12,7 +12,7 @@ var App = (function () {
     fiche: null, timer: null, sigEtat: '', sigDonnees: '', geo: null
   };
   A.estAdmin = A.mode === 'admin';
-  var VERSION_UI = '1.21.0';
+  var VERSION_UI = '1.22.0';
   A.versionUI = VERSION_UI;
 
   // ------------------------------------------------------------------ utilitaires
@@ -732,7 +732,7 @@ var App = (function () {
     h += '<div class="carte"><div class="actions" style="justify-content:space-between"><div class="segment" id="seg">' +
       SCENARIOS.map(function (s) { return '<button data-s="' + s.id + '" class="' + (A.tb.scenario === s.id ? 'actif' : '') + '">' + s.nom + '</button>'; }).join('') +
       '</div><span class="small muted">Priorité 1 : score ≥ moyenne + ' + fmt(res.stats.k, 2) + ' × écart-type ; Priorité 2 : score ≥ moyenne. Union : P1 si P1 en effectif <b>ou</b> en équité. Noyau robuste : P1 si P1 en effectif <b>et</b> en équité.</span>' +
-      '<button class="btn primaire petit" id="meilleurs">🏆 Meilleur résultat par scénario</button><button class="btn petit' + (A.tb.brut ? ' primaire' : '') + '" id="brut" title="Voir les valeurs telles qu\'elles sont dans les données, sans score ni pondération">📊 Données brutes (sans recalcul)</button><button class="btn petit' + (A.tb.polio ? ' primaire' : '') + '" id="polio" title="Districts du périmètre de la riposte polio 2027 (OMS), union avec les Priorité 1 et effet sur les zéro dose et la vaccination">🛡 Ciblage polio 2027</button><button class="btn petit" id="rapport" title="Rapport rédigé à partir de ce classement : à imprimer en PDF ou à télécharger">📄 Rapport ' + (sim ? 'de la simulation' : 'du classement') + '</button></div><div id="zone-meilleurs"></div></div>';
+      '<button class="btn primaire petit" id="meilleurs">🏆 Meilleur résultat par scénario</button><button class="btn petit' + (A.tb.brut ? ' primaire' : '') + '" id="brut" title="Voir les valeurs telles qu\'elles sont dans les données, sans score ni pondération">📊 Données brutes (sans recalcul)</button><button class="btn petit' + (A.tb.polio ? ' primaire' : '') + '" id="polio" title="Districts du périmètre de la riposte polio 2027 (OMS), union avec les Priorité 1 et effet sur les zéro dose et la vaccination">🛡 Ciblage polio 2027</button>' + (A.estAdmin ? '<button class="btn petit" id="rapport" title="Rapport rédigé à partir de ce classement : à imprimer en PDF ou à télécharger">📄 Rapport ' + (sim ? 'de la simulation' : 'du classement') + '</button>' : '') + '</div><div id="zone-meilleurs"></div></div>';
     h += '<div class="kpis"><div class="kpi"><div class="v" style="color:var(--p1)">' + nb['Priorité 1'] + '</div><div class="l">districts Priorité 1</div></div>' +
       '<div class="kpi"><div class="v" style="color:#b7791f">' + nb['Priorité 2'] + '</div><div class="l">districts Priorité 2</div></div>' +
       '<div class="kpi"><div class="v" style="color:#8a7440">' + nb['Priorité 3'] + '</div><div class="l">districts Priorité 3</div></div>' +
@@ -827,7 +827,7 @@ var App = (function () {
       if ($('#polio-man-raz')) $('#polio-man-raz').onclick = function () { A.tb.polioMan = { plus: {}, moins: {} }; redessiner(); };
       $('#polio-xlsx').onclick = function () { var a = document.createElement('a'); a.href = URL.createObjectURL(classeurXlsx(blocPolio.feuilles || [])); a.download = 'ciblage_polio_2027_' + new Date().toISOString().slice(0, 10) + '.xlsx'; document.body.appendChild(a); a.click(); a.remove(); };
     }
-    $('#rapport').onclick = function () { try { ouvrirRapport(sim); } catch (e) { if (window.console) console.error(e); toast('Rapport impossible : ' + e.message, 'erreur'); } };
+    if ($('#rapport')) $('#rapport').onclick = function () { try { ouvrirRapport(sim); } catch (e) { if (window.console) console.error(e); toast('Rapport impossible : ' + e.message, 'erreur'); } };
     $('#meilleurs').onclick = function () {
       var z = $('#zone-meilleurs');
       if (z.innerHTML) { z.innerHTML = ''; this.textContent = '🏆 Meilleur résultat par scénario'; return; }
@@ -1000,7 +1000,18 @@ var App = (function () {
     return inds;
   }
   function vueSimulation(m) {
-    chargerPuis(m, 'Chargement…', function () { initSim(); rendreSimulation(m); });
+    chargerPuis(m, 'Chargement…', function () {
+      initSim();
+      if (A.parAOuvrir) { // ouverture par un lien de partage : le paramétrage est chargé tel que l'administrateur l'a enregistré
+        var id = A.parAOuvrir, p = (A.donnees.parametrages || []).filter(function (x) { return x.id === id; })[0]; A.parAOuvrir = null;
+        if (p) {
+          var manque = chargerContenuSim(p.contenu); A.sim.parNom = p.nom; A.sim.parDesc = p.description || '';
+          toast('Paramétrage partagé « ' + p.nom + ' » ouvert.' + (manque.length ? ' Indicateurs absents ignorés : ' + manque.join(', ') : ''), manque.length ? 'erreur' : 'ok');
+          setTimeout(function () { var c = $('#polio-carte') || $('#sim-res'); if (c && c.scrollIntoView) c.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 400);
+        } else toast('Le paramétrage partagé est introuvable (il a peut-être été supprimé).', 'erreur');
+      }
+      rendreSimulation(m);
+    });
   }
   function rendreSimulation(m) {
     var s = A.sim, e = A.etat;
@@ -1950,7 +1961,10 @@ var App = (function () {
     var pf = {}, mf = {};
     inds.forEach(function (i) { pf[i.id] = [Math.round(i.poids_effectif * 1e6) / 1e6, Math.round(i.poids_equite * 1e6) / 1e6]; mf[i.id] = [i.methode, i.parametre || '', i.sens]; });
     return { version: 1, mode: s.mode, n: s.n, choix: Object.keys(s.mode === 'top' ? {} : s.choix), poids: s.poids, axes: s.axes, methode: s.methode, k: s.k,
-      indicateurs: inds.map(function (i) { return i.id; }), poids_indicateurs: pf, methodes_indicateurs: mf };
+      indicateurs: inds.map(function (i) { return i.id; }), poids_indicateurs: pf, methodes_indicateurs: mf,
+      // ce qui est affiché : retrouvé tel quel par « Charger » et par le lien de partage
+      affichage: { scenario: A.tb.scenario, polio: !!A.tb.polio, brut: !!A.tb.brut, routine: s.routine ? { pct: s.routine.pct, base: s.routine.base } : null,
+        polio_manuels: { plus: Object.keys(choixManuels().plus), moins: Object.keys(choixManuels().moins) } } };
   }
   function chargerContenuSim(c) {
     var s = A.sim;
@@ -1961,12 +1975,48 @@ var App = (function () {
     if (c.axes) s.axes = Object.assign({}, s.axes, c.axes);
     s.methode = c.methode || 'indicateur';
     s.k = kVal(c.k, 1);
+    var af = c.affichage;
+    if (af) {
+      if (af.scenario && SCENARIOS.some(function (x) { return x.id === af.scenario; })) A.tb.scenario = af.scenario;
+      A.tb.polio = !!af.polio; A.tb.brut = !!af.brut;
+      if (af.routine && isFinite(Number(af.routine.pct))) s.routine = { pct: Number(af.routine.pct), base: af.routine.base === 'cible' ? 'cible' : 'zd' };
+      var pm = af.polio_manuels || {}, man = { plus: {}, moins: {} };
+      (pm.plus || []).forEach(function (n) { man.plus[n] = true; }); (pm.moins || []).forEach(function (n) { man.moins[n] = true; });
+      A.tb.polioMan = man;
+    }
     s.poidsFixes = c.poids_indicateurs || null;
     s.methodesFixes = s.methode === 'indicateur' ? (c.methodes_indicateurs || null) : null;
     // un paramétrage enregistré reproduit exactement ses poids et ses méthodes
     if (c.poids_indicateurs && s.mode === 'libre') s.poids = 'fixes';
     var manque = (c.indicateurs || []).filter(function (id) { return !ind(id); });
     return manque;
+  }
+  // lien de partage d'un paramétrage enregistré : page participants + adresse du Google Sheet (+ code d'atelier) + id du paramétrage.
+  // Il ne contient jamais la clé administrateur et ouvre la page participants (index.html), sans les onglets d'administration.
+  function lienPartage(id) {
+    var base = (localStorage.getItem('pev_url_publique') || '').split('#')[0];
+    if (base.indexOf('https://') !== 0) return null;
+    // l'adresse du Google Sheet est toujours dans le lien : le site publié n'a pas forcément de config.js
+    var q = ['api=' + encodeURIComponent(Api.url())];
+    if (A.etat && A.etat.config.code_atelier_actif && Api.code()) q.push('code=' + encodeURIComponent(Api.code()));
+    q.push('p=' + encodeURIComponent(id));
+    return base + (base.indexOf('?') >= 0 ? '&' : '?') + q.join('&') + '#simulation';
+  }
+  function partagerParametrage(p) {
+    var lien = lienPartage(p.id);
+    if (!lien) return modale('<h2>Partager « ' + esc(p.nom) + ' »</h2><p>L\'adresse de la page participants n\'est pas connue sur cet appareil. Renseignez-la dans l\'onglet <b>Connexion</b> (carte « Lien et code QR des participants »), puis revenez ici.</p><div class="actions" style="justify-content:flex-end"><button class="btn" data-fermer>Fermer</button></div>');
+    var img = '';
+    try { if (window.qrcode) { var qq = qrcode(0, 'M'); qq.addData(lien); qq.make(); img = qq.createDataURL(8, 2); } } catch (e) { img = ''; }
+    var af = p.contenu && p.contenu.affichage, pm = af && af.polio_manuels;
+    var nbM = pm ? (pm.plus || []).length + (pm.moins || []).length : 0;
+    modale('<h2>Partager « ' + esc(p.nom) + ' »</h2><p class="small">Les participants qui ouvrent ce lien ou scannent ce code arrivent sur le <b>Simulateur</b> de la page participants, avec ce paramétrage déjà chargé' +
+      (af ? ' : scénario « ' + esc(scenario(af.scenario).court) + ' »' + (af.polio ? ', carte « Ciblage polio 2027 » ouverte' + (nbM ? ' avec les choix manuels (+' + (pm.plus || []).length + ' / −' + (pm.moins || []).length + ')' : '') : '') : '') +
+      '. Le lien ne contient pas la clé administrateur. Ce qui est partagé est l\'enregistrement tel qu\'il est dans le Google Sheet : après un changement, enregistrez de nouveau.</p>' +
+      (af ? '' : '<div class="bandeau alerte small"><span class="ico">ℹ️</span><div>Ce paramétrage a été enregistré avant la version 1.22.0 : il ne garde que les indicateurs, poids, modes et k (pas le scénario affiché ni la carte polio). Chargez-le, réglez l\'affichage puis enregistrez-le de nouveau pour tout partager.</div></div>') +
+      '<code class="lien" style="display:block;word-break:break-all">' + esc(lien) + '</code><div class="actions" style="margin:10px 0"><button class="btn" id="pp-copier">📋 Copier le lien</button><a class="btn" href="' + esc(lien) + '" target="_blank" rel="noopener">Ouvrir</a>' +
+      (img ? '<a class="btn" download="QR-' + esc(p.nom.replace(/[^\wÀ-ÿ-]+/g, '_')) + '.png" href="' + img + '">⬇ Image du QR</a>' : '') + '<button class="btn" data-fermer>Fermer</button></div>' +
+      (img ? '<div style="text-align:center"><img alt="Code QR du paramétrage" src="' + img + '" style="width:min(100%,46vh);height:auto;image-rendering:pixelated"></div>' : '<p class="small muted">Code QR indisponible.</p>'),
+      function (v) { $('#pp-copier', v).onclick = function () { (navigator.clipboard ? navigator.clipboard.writeText(lien) : Promise.reject()).then(function () { toast('Lien copié.', 'ok'); }, function () { toast('Copie impossible : sélectionnez le lien.', 'erreur'); }); }; });
   }
   function blocParametrages() {
     var l = (A.donnees.parametrages || []).slice().sort(function (a, b) { return a.horodatage < b.horodatage ? 1 : -1; });
@@ -1981,7 +2031,7 @@ var App = (function () {
           var c = p.contenu, peut = A.estAdmin || p.id_appareil === moi;
           return '<tr><td><b>' + esc(p.nom) + '</b></td><td>' + esc(p.auteur) + '</td><td>' + esc(p.horodatage) + '</td><td class="n" title="' + esc((c.indicateurs || []).join(', ')) + '">' + (c.indicateurs || []).length + '</td>' +
             '<td>' + esc({ composante: 'par composante', egal: 'égale', fixes: 'par indicateur' }[c.poids] || '') + '</td><td>' + esc(c.k) + '</td><td class="wrap small">' + esc(p.description) + '</td>' +
-            '<td><span class="actions"><button class="btn petit" data-par-charger="' + esc(p.id) + '">Charger</button>' + (peut ? '<button class="btn petit danger" data-par-suppr="' + esc(p.id) + '">✕</button>' : '') + '</span></td></tr>';
+            '<td><span class="actions"><button class="btn petit" data-par-charger="' + esc(p.id) + '">Charger</button>' + (A.estAdmin ? '<button class="btn petit" data-par-partager="' + esc(p.id) + '" title="Lien et code QR qui ouvrent ce paramétrage chez les participants">🔗 Partager</button>' : '') + (peut ? '<button class="btn petit danger" data-par-suppr="' + esc(p.id) + '">✕</button>' : '') + '</span></td></tr>';
         }).join('') + '</tbody></table></div>' : '<p class="small muted">Aucun paramétrage enregistré pour l\'instant.</p>') + '</div>';
   }
   function brancherParametrages(m) {
@@ -2022,6 +2072,7 @@ var App = (function () {
         refaire();
       };
     });
+    $$('[data-par-partager]').forEach(function (b) { b.onclick = function () { var p = parId[b.dataset.parPartager]; if (p) partagerParametrage(p); }; });
     $$('[data-par-suppr]').forEach(function (b) {
       b.onclick = function () {
         var p = parId[b.dataset.parSuppr]; if (!p) return;
@@ -2067,6 +2118,7 @@ var App = (function () {
 
   function lireLien() {
     var p = new URLSearchParams(location.search);
+    if (p.get('p')) { A.parAOuvrir = p.get('p'); p.delete('p'); var r1 = p.toString(); history.replaceState(null, '', location.pathname + (r1 ? '?' + r1 : '') + location.hash); }
     if (p.get('code')) { Api.definirCode(p.get('code')); p.delete('code'); var r0 = p.toString(); history.replaceState(null, '', location.pathname + (r0 ? '?' + r0 : '') + location.hash); }
     var api = p.get('api');
     if (api && !Api.urlValide(api)) {
